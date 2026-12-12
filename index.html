@@ -138,10 +138,10 @@
 
       <!-- BENTO РЯД (3 плитки): Копилка + Совместные 50/50 + Обязательные счета -->
       <section class="bento-grid-3">
-        <!-- Плитка 1: Кольцо копилки и Целей -->
+        <!-- Плитка 1: Месячный план накоплений -->
         <div class="bento-tile Interactive-tile" id="openGoalsModalBtn">
           <div class="tile-head">
-            <span class="tile-title">Цели и Резерв</span>
+            <span class="tile-title">План накоплений</span>
             <span class="tile-edit">→</span>
           </div>
           <div class="ring-wrap">
@@ -150,8 +150,8 @@
               <circle class="ring-progress" id="savingsRingCircle" cx="34" cy="34" r="28" stroke-dasharray="175.9" stroke-dashoffset="40" />
             </svg>
             <div class="ring-info">
-              <div class="ring-goal sensitive-num" id="savingsGoalValue">€200</div>
-              <div class="ring-free" id="freeAfterSavingsValue">План мес.</div>
+              <div class="ring-goal sensitive-num" id="savingsGoalValue">€0</div>
+              <div class="ring-free" id="freeAfterSavingsValue">План на месяц</div>
             </div>
           </div>
         </div>
@@ -406,28 +406,31 @@
       </div>
     </div>
 
-    <!-- ШТОРКА 3: ЦЕЛИ И КОПИЛКА (РЕЗЕРВ / ФОНД) -->
+    <!-- ШТОРКА 3: ПЛАН НАКОПЛЕНИЙ (РЕЗЕРВ) -->
     <div class="sheet-backdrop hidden" id="goalsModal">
       <div class="sheet-panel">
         <div class="sheet-handle"></div>
         <div class="sheet-top">
-          <h3>🎯 Цели и План накоплений</h3>
+          <h3>🎯 Ежемесячный план накоплений</h3>
           <button class="icon-close" id="closeGoalsModalBtn">✕</button>
         </div>
         <p class="sheet-text">
-          Укажи, сколько евро в месяц ты откладываешь неприкосновенно. PULSE автоматически вычитает эту сумму из дневного лимита трат.
+          Задай сумму, которую планируешь откладывать в месяц. Это <strong>план</strong> (не фактически накопленные деньги): он вычитается из оценки «Можно сегодня». Укажи <strong>€0</strong>, чтобы отключить план.
         </p>
 
         <div class="goal-edit-box">
-          <label>Ежемесячный план в копилку (€)</label>
+          <label for="monthlySavingsInput">Ежемесячный план накоплений (€)</label>
           <div class="two-btn-grid" style="margin-top: 6px;">
-            <input type="number" id="monthlySavingsInput" class="full-input" step="10" min="0" />
-            <button type="button" class="cta-submit" id="saveSavingsGoalBtn">Обновить план</button>
+            <input type="number" id="monthlySavingsInput" class="full-input" step="0.01" min="0" inputmode="decimal" />
+            <button type="button" class="cta-submit" id="saveSavingsGoalBtn">Сохранить план</button>
           </div>
+          <div class="form-error hidden" id="goalsFormError" style="margin-top: 8px;"></div>
         </div>
 
-        <h4 class="sub-heading">Мои целевые конверты (Справочно)</h4>
-        <div class="pockets-list" id="pocketsList"></div>
+        <div id="demoPocketsSection" class="hidden">
+          <h4 class="sub-heading">Демо-конверты (только для DEMO)</h4>
+          <div class="pockets-list" id="pocketsList"></div>
+        </div>
       </div>
     </div>
 
@@ -440,8 +443,27 @@
           <button class="icon-close" id="closeBillsModalBtn">✕</button>
         </div>
         <p class="sheet-text">
-          Отмечай оплаченные счета. Неоплаченные счета заранее резервируются из твоего свободного остатка, чтобы деньги на аренду или интернет не потратились случайно.
+          Отметка «оплачено» — только статус планирования на текущий месяц (не создаёт расход в журнале). Неоплаченные активные счета резервируются в оценке «Можно сегодня».
         </p>
+
+        <div class="bills-toolbar">
+          <button type="button" class="secondary-btn compact" id="toggleAddBillFormBtn">+ Добавить счёт</button>
+        </div>
+
+        <form id="billEditorForm" class="bill-editor-box hidden" novalidate>
+          <div class="bill-editor-title" id="billEditorTitle">Новый обязательный счёт</div>
+          <input type="text" id="billNameInput" class="full-input" maxlength="80" placeholder="Название (например, Аренда или Telia)" />
+          <div class="two-btn-grid" style="margin-top: 8px;">
+            <input type="number" id="billAmountInput" class="full-input" step="0.01" min="0.01" inputmode="decimal" placeholder="Сумма (€)" />
+            <input type="number" id="billDayInput" class="full-input" min="1" max="31" step="1" inputmode="numeric" placeholder="День (1–31)" />
+          </div>
+          <div class="form-error hidden" id="billFormError" style="margin-top: 8px;"></div>
+          <div class="two-btn-grid" style="margin-top: 8px;">
+            <button type="button" class="secondary-btn" id="cancelBillBtn">Отмена</button>
+            <button type="submit" class="cta-submit" id="saveBillBtn">Сохранить счёт</button>
+          </div>
+        </form>
+
         <div class="bills-checklist" id="billsChecklist"></div>
       </div>
     </div>

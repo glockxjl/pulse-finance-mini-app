@@ -52,7 +52,8 @@ PULSE-Finance/
 
 ## Статус серверного API и интеграций
 
-- **Серверный бэкенд:** полностью переведён на Cloudflare Workers + D1 (`pulse-api.dragonfantom2007.workers.dev`), поддерживает `list`, `create`, `update`, `delete` и `bulk_import`.
+- **Серверный бэкенд:** полностью переведён на Cloudflare Workers + D1 (`pulse-api.dragonfantom2007.workers.dev`), поддерживает `list`, `create`, `update`, `delete`, `bulk_import`, а также планировщик обязательных счетов и накоплений (`planner_get`, `savings_goal_set`, `bill_create`, `bill_update`, `bill_delete`, `bill_payment_set`).
+- **Синхронизация планировщика в LIVE:** обязательные счета, ежемесячные отметки оплаты (`YYYY-MM`) и план накоплений хранятся в Cloudflare D1 (`recurring_bills`, `bill_payments`, `planner_settings`) и одинаковы на iPhone и компьютере. Отметка «оплачено» — только статус планирования (не создаёт расход в журнале). Локальными остаются только режим приватности, лимиты по категориям и словарь мерчантов.
 - **Авторизация Mini App:** валидация HMAC-SHA256 подписи `Telegram.WebApp.initData` и проверка `userId === 1604405483`.
 - **Честный индикатор связи:** зелёный статус `Синхр. HH:MM` включается только после реального успешного ответа Worker; при сбое сети отображается `Нет связи • кэш` с предупреждением о сохранённой копии.
 - **Прямой приём оплат из iOS Shortcuts (Apple Pay):** серверный маршрут `POST /api/shortcut` реализован в Worker (с ключом `X-Shortcut-Key`, дедупликацией и записью в `transactions`), однако клиентская автоматика iPhone Shortcut в iOS на данный момент **отложена**, и сквозной сценарий не принят (локальная кнопка симуляции в приложении работает только в режиме `DEMO`).

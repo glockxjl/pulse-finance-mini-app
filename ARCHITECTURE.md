@@ -61,22 +61,21 @@ Telegram WebApp Client (iOS / Android / Desktop)
 
 ### Хранится только на устройстве (`localStorage` браузера):
 1. **Режим приватности:** `finance_mini_app_privacy_v1` (скрывать или показывать суммы).
-2. **Лимиты по категориям:** `finance_mini_app_cat_limits_v1` (месячные лимиты расходов).
-3. **Цель накоплений:** `finance_mini_app_savings_goal_v1` (сумма цели, дата, название).
-4. **Регулярные счета / подписки:** `finance_mini_app_bills_v1` (список регулярных платежей).
-5. **Самообучающийся словарь мерчантов:** `finance_mini_app_learned_merchants_v1` (пользовательские сопоставления «продавец → категория», созданные при ручном изменении категории).
-6. **Демо-операции:** `finance_mini_app_demo_tx_v2` (автономный набор операций для работы без Telegram).
-7. **Локальный кэш операций:** `finance_mini_app_live_tx_v1` (кэшированный снимок последних полученных операций из API).
-8. **Пользовательский URL API:** `finance_mini_app_api_url_v1` (ручное переопределение адреса API при отладке).
+2. **Лимиты по категориям:** `finance_mini_app_cat_limits_v1` (месячные лимиты расходов на экране разбора).
+3. **Самообучающийся словарь мерчантов:** `finance_mini_app_learned_merchants_v1` (пользовательские сопоставления «продавец → категория»).
+4. **Демо-данные (только для DEMO):** `finance_mini_app_demo_tx_v2`, `finance_mini_app_bills_v1`, `finance_mini_app_savings_goal_v1` — изолированы и не переносятся в LIVE.
+5. **Локальный кэш LIVE (только для ускорения показа):** `finance_mini_app_live_tx_v1` (операции) и `finance_mini_app_live_planner_v1` (планировщик счетов и накоплений).
+6. **Пользовательский URL API:** `finance_mini_app_api_url_v1` (ручное переопределение адреса API при отладке).
 
 ### Хранится на сервере в Cloudflare D1:
-- Все реальные финансовые записи в таблице `transactions` (`id`, `date`, `type`, `amount`, `category`, `description`, `externalId`, `userId`, `createdAt`, `updatedAt`).
+- **Операции:** таблица `transactions` (`id`, `date`, `type`, `amount`, `category`, `description`, `externalId`, `userId`, `createdAt`, `updatedAt`).
+- **Планировщик счетов и накоплений (синхронизируется между iPhone и компьютером):**
+  - `planner_settings` (`userId`, `monthlySavingsGoal`, `updatedAt`) — единый ежемесячный план накоплений (`€0` отключает план).
+  - `recurring_bills` (`id`, `userId`, `name`, `amount`, `dayOfMonth`, `enabled`, `createdAt`, `updatedAt`) — обязательные ежемесячные счета.
+  - `bill_payments` (`id`, `userId`, `billId`, `yearMonth`, `paidAt`) — отметки «оплачено» по месяцам (`YYYY-MM`); это статус планирования, он не создаёт расходов в `transactions`.
 - Поддерживаемые действия Mini App API (`POST /`):
-  - `list` — чтение всех операций владельца.
-  - `create` — создание операции со строгой серверной валидацией (тип `income`/`expense`, положительная конечная сумма до цента, реальная календарная дата `YYYY-MM-DD`, длина категории `<= 60`, описания `<= 250`) и идемпотентной защитой от дублей по `externalId` при повторной отправке после потери ответа.
-  - `update` — редактирование ровно одной принадлежащей владельцу записи по `id` / `externalId` (при отсутствии записи возвращает `HTTP 404`, а не `ok: true`).
-  - `delete` — удаление записи владельца с проверкой фактического числа удалённых строк (`deletedCount`; при отсутствии записи возвращает `HTTP 404`).
-  - `bulk_import` — атомарная пакетная вставка выписки через `env.DB.batch()` с предварительной валидацией всех строк и возвратом реальных `insertedCount`, `skippedDuplicatesCount` и `withoutExternalIdCount`.
+  - `list`, `create`, `update`, `delete`, `bulk_import` — операции журнала.
+  - `planner_get`, `savings_goal_set`, `bill_create`, `bill_update`, `bill_delete`, `bill_payment_set` — планировщик обязательных счетов и накоплений.
 
 > [!NOTE]
 > **Честный статус связи и локального кэша:**  

@@ -40,6 +40,7 @@ const STORAGE_KEY_LIVE_TX = "finance_mini_app_live_tx_v1";
 const STORAGE_KEY_API = "finance_mini_app_api_url_v1";
 const STORAGE_KEY_SAVINGS = "finance_mini_app_savings_goal_v1";
 const STORAGE_KEY_BILLS = "finance_mini_app_bills_v1";
+const STORAGE_KEY_LIVE_PLANNER = "finance_mini_app_live_planner_v1";
 const STORAGE_KEY_LIMITS = "finance_mini_app_cat_limits_v1";
 const STORAGE_KEY_PRIVACY = "finance_mini_app_privacy_v1";
 const STORAGE_KEY_LEARNED = "finance_mini_app_learned_merchants_v1";
@@ -76,16 +77,57 @@ function getTodayIsoLocal(nowDate = new Date()) {
   return `${y}-${m}-${d}`;
 }
 
+function parseBillDayNumber(bill) {
+  if (bill && Number.isInteger(Number(bill.dayOfMonth)) && Number(bill.dayOfMonth) >= 1 && Number(bill.dayOfMonth) <= 31) {
+    return Number(bill.dayOfMonth);
+  }
+  const m = String(bill?.day || "").match(/\d+/);
+  const parsed = m ? parseInt(m[0], 10) : 1;
+  return Math.min(31, Math.max(1, Number.isFinite(parsed) ? parsed : 1));
+}
+
+function getEffectiveBillDay(dayOfMonth, yearMonth = getCurrentYearMonth()) {
+  const dayNum = Math.min(31, Math.max(1, parseInt(dayOfMonth, 10) || 1));
+  const parts = String(yearMonth).split("-");
+  const y = parseInt(parts[0], 10) || new Date().getFullYear();
+  const m = parseInt(parts[1], 10) || (new Date().getMonth() + 1);
+  const daysInMonth = new Date(y, m, 0).getDate();
+  const effectiveDay = Math.min(dayNum, daysInMonth);
+  return {
+    dayOfMonth: dayNum,
+    effectiveDay,
+    adjusted: effectiveDay !== dayNum
+  };
+}
+
+function formatBillDueLabel(dayOfMonth, yearMonth = getCurrentYearMonth()) {
+  const info = getEffectiveBillDay(dayOfMonth, yearMonth);
+  if (info.adjusted) {
+    return `${info.effectiveDay} число (перенос с ${info.dayOfMonth}-го)`;
+  }
+  return `${info.effectiveDay} число`;
+}
+
+function isBillEnabled(bill) {
+  return Boolean(bill && bill.enabled !== false);
+}
+
 function isBillPaidForMonth(bill, yearMonth = getCurrentYearMonth()) {
-  return Boolean(bill && bill.paid === true && bill.paidMonth === yearMonth);
+  return Boolean(bill && isBillEnabled(bill) && bill.paid === true && bill.paidMonth === yearMonth);
 }
 
 function normalizeBillsForMonth(bills, yearMonth = getCurrentYearMonth()) {
-  if (!Array.isArray(bills)) return getDefaultMonthlyBills();
-  return bills.map((b) => {
-    const paidThisMonth = Boolean(b && b.paid === true && b.paidMonth === yearMonth);
+  if (!Array.isArray(bills)) return [];
+  return bills.map((b, idx) => {
+    const enabled = b?.enabled !== false;
+    const paidThisMonth = Boolean(enabled && b && b.paid === true && b.paidMonth === yearMonth);
+    const dayOfMonth = parseBillDayNumber(b);
     return {
-      ...b,
+      id: String(b?.id ?? `bill-${idx + 1}`),
+      name: String(b?.name || "Счёт").trim(),
+      amount: Math.round(Math.max(0, Number(b?.amount || 0)) * 100) / 100,
+      dayOfMonth,
+      enabled,
       paid: paidThisMonth,
       paidMonth: paidThisMonth ? yearMonth : null
     };
@@ -94,18 +136,18 @@ function normalizeBillsForMonth(bills, yearMonth = getCurrentYearMonth()) {
 
 function getDefaultMonthlyBills() {
   return [
-    { id: "bill-1", name: "Аренда жилья (моя доля)", amount: 320.0, day: "1 число", paid: false, paidMonth: null },
-    { id: "bill-2", name: "Интернет и связь Telia", amount: 19.9, day: "4 число", paid: false, paidMonth: null },
-    { id: "bill-3", name: "Коммунальные Ignitis", amount: 44.5, day: "15 число", paid: false, paidMonth: null },
-    { id: "bill-4", name: "Apple / Spotify подписки", amount: 9.99, day: "20 число", paid: false, paidMonth: null }
+    { id: "bill-1", name: "Аренда жилья (демо)", amount: 320.0, dayOfMonth: 1, enabled: true, paid: false, paidMonth: null },
+    { id: "bill-2", name: "Интернет и связь Telia (демо)", amount: 19.9, dayOfMonth: 4, enabled: true, paid: false, paidMonth: null },
+    { id: "bill-3", name: "Коммунальные Ignitis (демо)", amount: 44.5, dayOfMonth: 15, enabled: true, paid: false, paidMonth: null },
+    { id: "bill-4", name: "Подписки (демо)", amount: 9.99, dayOfMonth: 20, enabled: true, paid: false, paidMonth: null }
   ];
 }
 
 function getDefaultPockets() {
   return [
-    { name: "🛡️ Финансовый резерв", current: 650, target: 1500 },
-    { name: "📱 Обновление техники", current: 240, target: 600 },
-    { name: "🦷 Здоровье и стоматолог", current: 150, target: 300 }
+    { name: "🛡️ Финансовый резерв (демо)", current: 650, target: 1500 },
+    { name: "📱 Обновление техники (демо)", current: 240, target: 600 },
+    { name: "🦷 Здоровье (демо)", current: 150, target: 300 }
   ];
 }
 
@@ -137,13 +179,15 @@ const state = {
   selectedCategory: CATEGORIES.expense[0].name,
   splitRatio: 1,
   editingTxId: null,
+  editingBillId: null,
   historyTypeFilter: "all",
   historyCategoryFilter: "all",
   historySearchQuery: "",
   selectedTxId: null,
   focusedDonutCategory: null,
   privacyMasked: localStorage.getItem(STORAGE_KEY_PRIVACY) === "1",
-  savingsGoal: Number(localStorage.getItem(STORAGE_KEY_SAVINGS) ?? 200),
+  savingsGoal: 0,
+  plannerConfigured: false,
   parsedBankTx: [],
   syncState: "demo",
   lastSyncAt: null,
@@ -307,17 +351,68 @@ function loadActiveModeTransactions() {
   }
 }
 
-function loadAllState() {
-  loadActiveModeTransactions();
-
-  const rawBills = localStorage.getItem(STORAGE_KEY_BILLS);
+function loadActiveModePlanner() {
   const currentYm = getCurrentYearMonth();
+  if (state.apiUrl) {
+    // В LIVE никогда не переносим демо-счета и демо-копилку (€200) из локального DEMO хранилища
+    if (!hasTelegramAuth()) {
+      state.bills = [];
+      state.savingsGoal = 0;
+      state.plannerConfigured = false;
+      return;
+    }
+    const rawLivePlanner = localStorage.getItem(STORAGE_KEY_LIVE_PLANNER);
+    if (rawLivePlanner) {
+      try {
+        const parsed = JSON.parse(rawLivePlanner);
+        state.savingsGoal = Math.max(0, Number(parsed?.monthlySavingsGoal || 0));
+        state.plannerConfigured = Boolean(parsed?.configured);
+        state.bills = normalizeBillsForMonth(Array.isArray(parsed?.bills) ? parsed.bills : [], currentYm);
+        return;
+      } catch {}
+    }
+    state.bills = [];
+    state.savingsGoal = 0;
+    state.plannerConfigured = false;
+    return;
+  }
+
+  // DEMO режим: автономное локальное хранилище
+  const rawSavings = localStorage.getItem(STORAGE_KEY_SAVINGS);
+  state.savingsGoal = rawSavings !== null ? Math.max(0, Number(rawSavings) || 0) : 200;
+  const rawBills = localStorage.getItem(STORAGE_KEY_BILLS);
   try {
     const parsedBills = rawBills ? JSON.parse(rawBills) : getDefaultMonthlyBills();
     state.bills = normalizeBillsForMonth(parsedBills, currentYm);
   } catch {
-    state.bills = getDefaultMonthlyBills();
+    state.bills = normalizeBillsForMonth(getDefaultMonthlyBills(), currentYm);
   }
+  state.plannerConfigured = true;
+}
+
+function applyServerPlanner(planner, yearMonth = getCurrentYearMonth()) {
+  if (!planner || typeof planner !== "object") return;
+  const goalVal = Math.max(0, Math.round(Number(planner.monthlySavingsGoal || 0) * 100) / 100);
+  const billsList = normalizeBillsForMonth(Array.isArray(planner.bills) ? planner.bills : [], yearMonth);
+  state.savingsGoal = goalVal;
+  state.bills = billsList;
+  state.plannerConfigured = Boolean(planner.configured);
+  if (state.apiUrl && hasTelegramAuth()) {
+    localStorage.setItem(
+      STORAGE_KEY_LIVE_PLANNER,
+      JSON.stringify({
+        yearMonth,
+        configured: state.plannerConfigured,
+        monthlySavingsGoal: state.savingsGoal,
+        bills: state.bills
+      })
+    );
+  }
+}
+
+function loadAllState() {
+  loadActiveModeTransactions();
+  loadActiveModePlanner();
 
   const rawLimits = localStorage.getItem(STORAGE_KEY_LIMITS);
   const defaultLimits = {};
@@ -349,6 +444,7 @@ function saveTransactions() {
 }
 
 function saveBills() {
+  if (state.apiUrl) return;
   localStorage.setItem(STORAGE_KEY_BILLS, JSON.stringify(state.bills));
 }
 
@@ -522,15 +618,22 @@ async function syncTransactionsFromServer() {
   }
   if (!hasTelegramAuth()) {
     state.transactions = [];
+    state.bills = [];
+    state.savingsGoal = 0;
+    state.plannerConfigured = false;
     markSyncFailure("Нужен вход через Telegram");
     renderAll();
     return { ok: false, error: "Нужен вход через Telegram" };
   }
   markSyncConnecting();
-  const res = await apiCallN8n("list", {}, { returnError: true });
+  const currentYm = getCurrentYearMonth();
+  const res = await apiCallN8n("list", { yearMonth: currentYm }, { returnError: true });
   if (res && res.ok) {
     state.transactions = normalizeApiTransactions(res);
     saveTransactions();
+    if (res.planner) {
+      applyServerPlanner(res.planner, currentYm);
+    }
     markSyncSuccess();
     renderAll();
     return { ok: true, count: state.transactions.length };
@@ -859,12 +962,14 @@ function computeFinancialMetrics(
     else periodExpense += amt;
   }
 
+  const enabledBills = (bills || []).filter((b) => isBillEnabled(b));
   const unpaidBillsTotal = Math.round(
-    (bills || [])
+    enabledBills
       .filter((b) => !isBillPaidForMonth(b, currentYm))
       .reduce((acc, b) => acc + Number(b.amount || 0), 0) * 100
   ) / 100;
-  const paidBillsCount = (bills || []).filter((b) => isBillPaidForMonth(b, currentYm)).length;
+  const paidBillsCount = enabledBills.filter((b) => isBillPaidForMonth(b, currentYm)).length;
+  const enabledBillsCount = enabledBills.length;
 
   const allNet = Math.round((allIncome - allExpense) * 100) / 100;
   const periodNet = Math.round((periodIncome - periodExpense) * 100) / 100;
@@ -898,6 +1003,7 @@ function computeFinancialMetrics(
     goal,
     unpaidBillsTotal,
     paidBillsCount,
+    enabledBillsCount,
     freeAfterSavingsAndBills,
     dailySafe,
     sharedExpense: Math.round(allSharedExpense * 100) / 100,
@@ -952,6 +1058,7 @@ function renderHome(metrics) {
     goal,
     unpaidBillsTotal,
     paidBillsCount,
+    enabledBillsCount,
     freeAfterSavingsAndBills,
     dailySafe,
     sharedExpense,
@@ -1022,18 +1129,26 @@ function renderHome(metrics) {
     partnerOwes > 0 ? `К возврату тебе: €${partnerOwes.toFixed(2)}` : `Расчёты закрыты ✓`;
 
   // Виджет обязательных счетов текущего месяца
-  document.getElementById("billsStatusSub").textContent =
-    unpaidBillsTotal > 0
-      ? `В ${monthTitle}: оплачено ${paidBillsCount} из ${state.bills.length} • В резерве: €${unpaidBillsTotal.toFixed(2)}`
-      : `Все обязательные счета на ${monthTitle} (${state.bills.length}) оплачены ✓`;
+  const billsSubEl = document.getElementById("billsStatusSub");
+  if (billsSubEl) {
+    if (enabledBillsCount === 0) {
+      billsSubEl.textContent = state.bills.length > 0
+        ? `Все счета на паузе (${state.bills.length}) • Нажми для настройки`
+        : "План счетов пуст • Нажми, чтобы добавить";
+    } else if (unpaidBillsTotal > 0) {
+      billsSubEl.textContent = `В ${monthTitle}: оплачено ${paidBillsCount} из ${enabledBillsCount} • К оплате: €${unpaidBillsTotal.toFixed(2)}`;
+    } else {
+      billsSubEl.textContent = `Все обязательные счета на ${monthTitle} (${enabledBillsCount}) оплачены ✓`;
+    }
+  }
 
-  // Кольцо копилки (оценка по текущему месяцу)
+  // Плитка ежемесячного плана накоплений
   document.getElementById("savingsGoalValue").textContent = "€" + Math.round(goal);
   document.getElementById("freeAfterSavingsValue").textContent =
-    `Оценка своб.: €${Math.max(0, Math.round(freeAfterSavingsAndBills))}`;
+    goal <= 0 ? "План отключён" : "План на месяц";
 
   const circumference = 175.9;
-  const ratio = goal > 0 ? Math.min(1, Math.max(0, (monthIncome - monthExpense) / goal)) : 1;
+  const ratio = goal > 0 ? Math.min(1, Math.max(0, (monthIncome - monthExpense) / goal)) : 0;
   const offset = circumference - ratio * circumference;
   document.getElementById("savingsRingCircle").style.strokeDashoffset = String(offset.toFixed(1));
 
@@ -1391,61 +1506,250 @@ function renderAnalytics(periodTx) {
   });
 }
 
-// Шторка Целей и Конвертов
+// Шторка Плана накоплений
 function renderGoalsModal() {
-  document.getElementById("monthlySavingsInput").value = state.savingsGoal;
-  const pockets = getDefaultPockets();
-  document.getElementById("pocketsList").innerHTML = pockets
-    .map((p) => {
-      const pct = Math.round((p.current / p.target) * 100);
-      return `
-        <div class="pocket-card">
-          <div>
-            <div class="bill-name">${escapeHtml(p.name)}</div>
-            <div class="bill-day">Накоплено €${p.current} из €${p.target} (${pct}%)</div>
-          </div>
-          <div class="bill-amt">€${p.current}</div>
-        </div>
-      `;
-    })
-    .join("");
+  const inputEl = document.getElementById("monthlySavingsInput");
+  if (inputEl) inputEl.value = String(state.savingsGoal);
+  const errEl = document.getElementById("goalsFormError");
+  if (errEl) errEl.classList.add("hidden");
+
+  const demoSection = document.getElementById("demoPocketsSection");
+  const pocketsEl = document.getElementById("pocketsList");
+  if (!state.apiUrl) {
+    demoSection?.classList.remove("hidden");
+    if (pocketsEl) {
+      const pockets = getDefaultPockets();
+      pocketsEl.innerHTML = pockets
+        .map((p) => {
+          const pct = Math.round((p.current / p.target) * 100);
+          return `
+            <div class="pocket-card">
+              <div>
+                <div class="bill-name">${escapeHtml(p.name)}</div>
+                <div class="bill-day">Накоплено €${p.current} из €${p.target} (${pct}%)</div>
+              </div>
+              <div class="bill-amt">€${p.current}</div>
+            </div>
+          `;
+        })
+        .join("");
+    }
+  } else {
+    demoSection?.classList.add("hidden");
+    if (pocketsEl) pocketsEl.innerHTML = "";
+  }
+}
+
+function openBillEditorForm(bill = null) {
+  const formEl = document.getElementById("billEditorForm");
+  const titleEl = document.getElementById("billEditorTitle");
+  const nameEl = document.getElementById("billNameInput");
+  const amtEl = document.getElementById("billAmountInput");
+  const dayEl = document.getElementById("billDayInput");
+  const errEl = document.getElementById("billFormError");
+  if (!formEl) return;
+
+  errEl?.classList.add("hidden");
+  if (bill) {
+    state.editingBillId = String(bill.id);
+    if (titleEl) titleEl.textContent = "Изменить счёт";
+    if (nameEl) nameEl.value = bill.name || "";
+    if (amtEl) amtEl.value = String(bill.amount ?? "");
+    if (dayEl) dayEl.value = String(parseBillDayNumber(bill));
+  } else {
+    state.editingBillId = null;
+    if (titleEl) titleEl.textContent = "Новый обязательный счёт";
+    if (nameEl) nameEl.value = "";
+    if (amtEl) amtEl.value = "";
+    if (dayEl) dayEl.value = "1";
+  }
+  formEl.classList.remove("hidden");
+  nameEl?.focus();
+}
+
+function closeBillEditorForm() {
+  state.editingBillId = null;
+  document.getElementById("billFormError")?.classList.add("hidden");
+  document.getElementById("billEditorForm")?.classList.add("hidden");
 }
 
 // Шторка Обязательных счетов
 function renderBillsModal() {
   const container = document.getElementById("billsChecklist");
+  if (!container) return;
   const currentYm = getCurrentYearMonth();
+
+  if (!state.bills.length) {
+    container.innerHTML = `<div class="empty-state">Список обязательных счетов пока пуст. Нажми «+ Добавить счёт», чтобы задать ежемесячный платёж.</div>`;
+    return;
+  }
+
   container.innerHTML = state.bills
-    .map((b, idx) => {
+    .map((b) => {
+      const enabled = isBillEnabled(b);
       const paidThisMonth = isBillPaidForMonth(b, currentYm);
+      const dueLabel = formatBillDueLabel(b.dayOfMonth, currentYm);
+      const statusLabel = !enabled
+        ? "Отключён"
+        : (paidThisMonth ? `Оплачено (${currentYm})` : `Ожидает оплаты (${currentYm})`);
       return `
-        <div class="bill-row ${paidThisMonth ? "paid" : ""}" data-bill-idx="${idx}">
+        <div class="bill-row ${paidThisMonth ? "paid" : ""} ${enabled ? "" : "disabled"}" data-bill-id="${escapeHtml(b.id)}">
           <div class="bill-left">
-            <div class="bill-check">${paidThisMonth ? "✓" : ""}</div>
+            <div class="bill-check" title="${enabled ? "Отметить оплату" : "Счёт отключён"}">${enabled ? (paidThisMonth ? "✓" : "") : "—"}</div>
             <div>
               <div class="bill-name">${escapeHtml(b.name)}</div>
-              <div class="bill-day">${escapeHtml(b.day)} • ${paidThisMonth ? `Оплачено (${currentYm})` : "Ожидает оплаты в этом месяце"}</div>
+              <div class="bill-day">${escapeHtml(dueLabel)} • ${escapeHtml(statusLabel)}</div>
             </div>
           </div>
-          <div class="bill-amt">€${Number(b.amount).toFixed(2)}</div>
+          <div class="bill-right-group">
+            <div class="bill-amt">€${Number(b.amount).toFixed(2)}</div>
+            <button type="button" class="bill-action-btn" data-bill-edit="${escapeHtml(b.id)}" title="Изменить">✏️</button>
+            <button type="button" class="bill-action-btn" data-bill-toggle-enabled="${escapeHtml(b.id)}" title="${enabled ? "Отключить" : "Включить"}">${enabled ? "⏸" : "▶"}</button>
+            <button type="button" class="bill-action-btn danger" data-bill-del="${escapeHtml(b.id)}" title="Удалить">✕</button>
+          </div>
         </div>
       `;
     })
     .join("");
 
   container.querySelectorAll(".bill-row").forEach((row) => {
-    row.addEventListener("click", () => {
+    row.addEventListener("click", async () => {
+      if (state.mutationInFlight) return;
+      const billId = row.getAttribute("data-bill-id");
+      const bill = state.bills.find((x) => String(x.id) === String(billId));
+      if (!bill || !isBillEnabled(bill)) return;
+
       triggerHaptic("light");
-      const idx = Number(row.getAttribute("data-bill-idx"));
-      if (state.bills[idx]) {
-        const ym = getCurrentYearMonth();
-        const currentlyPaid = isBillPaidForMonth(state.bills[idx], ym);
-        state.bills[idx].paid = !currentlyPaid;
-        state.bills[idx].paidMonth = !currentlyPaid ? ym : null;
+      const ym = getCurrentYearMonth();
+      const nextPaid = !isBillPaidForMonth(bill, ym);
+
+      if (!state.apiUrl) {
+        bill.paid = nextPaid;
+        bill.paidMonth = nextPaid ? ym : null;
         saveBills();
         renderBillsModal();
         renderAll();
+        return;
       }
+
+      state.mutationInFlight = true;
+      try {
+        const res = await apiCallN8n("bill_payment_set", { billId: bill.id, yearMonth: ym, paid: nextPaid }, { returnError: true });
+        if (!res || !res.ok) {
+          markSyncFailure(res?.error);
+          showToast(`Ошибка сохранения статуса: ${res?.error || "нет связи"}`);
+          return;
+        }
+        applyServerPlanner(res.planner, ym);
+        markSyncSuccess();
+        renderBillsModal();
+        renderAll();
+      } finally {
+        state.mutationInFlight = false;
+      }
+    });
+  });
+
+  container.querySelectorAll("[data-bill-edit]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const billId = btn.getAttribute("data-bill-edit");
+      const bill = state.bills.find((x) => String(x.id) === String(billId));
+      if (bill) openBillEditorForm(bill);
+    });
+  });
+
+  container.querySelectorAll("[data-bill-toggle-enabled]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (state.mutationInFlight) return;
+      const billId = btn.getAttribute("data-bill-toggle-enabled");
+      const bill = state.bills.find((x) => String(x.id) === String(billId));
+      if (!bill) return;
+
+      const ym = getCurrentYearMonth();
+      const nextEnabled = !isBillEnabled(bill);
+      triggerHaptic("light");
+
+      if (!state.apiUrl) {
+        bill.enabled = nextEnabled;
+        if (!nextEnabled) {
+          bill.paid = false;
+          bill.paidMonth = null;
+        }
+        saveBills();
+        renderBillsModal();
+        renderAll();
+        return;
+      }
+
+      state.mutationInFlight = true;
+      btn.disabled = true;
+      try {
+        const res = await apiCallN8n("bill_update", {
+          id: bill.id,
+          name: bill.name,
+          amount: bill.amount,
+          dayOfMonth: bill.dayOfMonth,
+          enabled: nextEnabled,
+          yearMonth: ym
+        }, { returnError: true });
+        if (!res || !res.ok) {
+          markSyncFailure(res?.error);
+          showToast(`Ошибка обновления счёта: ${res?.error || "нет связи"}`);
+          return;
+        }
+        applyServerPlanner(res.planner, ym);
+        markSyncSuccess();
+        renderBillsModal();
+        renderAll();
+      } finally {
+        state.mutationInFlight = false;
+        btn.disabled = false;
+      }
+    });
+  });
+
+  container.querySelectorAll("[data-bill-del]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (state.mutationInFlight) return;
+      const billId = btn.getAttribute("data-bill-del");
+      const bill = state.bills.find((x) => String(x.id) === String(billId));
+      if (!bill) return;
+
+      askNativeConfirm(`Удалить счёт «${bill.name}»?`, async () => {
+        if (state.mutationInFlight) return;
+        const ym = getCurrentYearMonth();
+
+        if (!state.apiUrl) {
+          state.bills = state.bills.filter((x) => String(x.id) !== String(billId));
+          saveBills();
+          renderBillsModal();
+          renderAll();
+          showToast("Счёт удалён");
+          return;
+        }
+
+        state.mutationInFlight = true;
+        btn.disabled = true;
+        try {
+          const res = await apiCallN8n("bill_delete", { id: bill.id, yearMonth: ym }, { returnError: true });
+          if (!res || !res.ok) {
+            markSyncFailure(res?.error);
+            showToast(`Ошибка удаления счёта: ${res?.error || "нет связи"}`);
+            return;
+          }
+          applyServerPlanner(res.planner, ym);
+          markSyncSuccess();
+          renderBillsModal();
+          renderAll();
+          showToast("Счёт удалён");
+        } finally {
+          state.mutationInFlight = false;
+          btn.disabled = false;
+        }
+      });
     });
   });
 }
@@ -1985,7 +2289,7 @@ function initEvents() {
     document.getElementById("bankModal").classList.add("hidden");
   });
 
-  // Шторка Целей и Копилки
+  // Шторка Плана накоплений
   document.getElementById("openGoalsModalBtn").addEventListener("click", () => {
     triggerHaptic("light");
     renderGoalsModal();
@@ -1994,24 +2298,201 @@ function initEvents() {
   document.getElementById("closeGoalsModalBtn").addEventListener("click", () => {
     document.getElementById("goalsModal").classList.add("hidden");
   });
-  document.getElementById("saveSavingsGoalBtn").addEventListener("click", () => {
-    const val = Number(String(document.getElementById("monthlySavingsInput").value).replace(",", "."));
-    if (Number.isFinite(val) && val >= 0) {
-      state.savingsGoal = Math.round(val);
-      localStorage.setItem(STORAGE_KEY_SAVINGS, String(state.savingsGoal));
+  const saveGoalBtn = document.getElementById("saveSavingsGoalBtn");
+  saveGoalBtn.addEventListener("click", async () => {
+    if (state.mutationInFlight) return;
+    const errEl = document.getElementById("goalsFormError");
+    errEl?.classList.add("hidden");
+    const rawStr = String(document.getElementById("monthlySavingsInput").value || "").trim();
+    const val = rawStr && !rawStr.startsWith("-") ? Number(rawStr.replace(",", ".")) : NaN;
+    if (!Number.isFinite(val) || val < 0 || val > 100000000) {
+      if (errEl) {
+        errEl.textContent = "Укажи сумму от €0 и выше";
+        errEl.classList.remove("hidden");
+      }
+      return;
+    }
+    const rounded = Math.round(val * 100) / 100;
+
+    if (!state.apiUrl) {
+      state.savingsGoal = rounded;
+      localStorage.setItem(STORAGE_KEY_SAVINGS, String(rounded));
       renderAll();
       document.getElementById("goalsModal").classList.add("hidden");
+      showToast(rounded === 0 ? "План накоплений отключён (DEMO)" : "План накоплений сохранён (DEMO)");
+      return;
+    }
+
+    if (!hasTelegramAuth()) {
+      if (errEl) {
+        errEl.textContent = "В режиме LIVE нужен вход через Telegram (или переключи на DEMO)";
+        errEl.classList.remove("hidden");
+      }
+      return;
+    }
+
+    state.mutationInFlight = true;
+    saveGoalBtn.disabled = true;
+    try {
+      const ym = getCurrentYearMonth();
+      const res = await apiCallN8n("savings_goal_set", { monthlySavingsGoal: rounded, yearMonth: ym }, { returnError: true });
+      if (!res || !res.ok) {
+        markSyncFailure(res?.error);
+        if (errEl) {
+          errEl.textContent = `Ошибка сохранения: ${res?.error || "нет связи с D1"}`;
+          errEl.classList.remove("hidden");
+        }
+        return;
+      }
+      applyServerPlanner(res.planner, ym);
+      markSyncSuccess();
+      renderAll();
+      document.getElementById("goalsModal").classList.add("hidden");
+      showToast(rounded === 0 ? "План накоплений отключён (€0)" : "План накоплений сохранён в D1");
+    } finally {
+      state.mutationInFlight = false;
+      saveGoalBtn.disabled = false;
     }
   });
 
   // Шторка Обязательных счетов
   document.getElementById("openBillsModalBtn").addEventListener("click", () => {
     triggerHaptic("light");
+    closeBillEditorForm();
     renderBillsModal();
     document.getElementById("billsModal").classList.remove("hidden");
   });
   document.getElementById("closeBillsModalBtn").addEventListener("click", () => {
+    closeBillEditorForm();
     document.getElementById("billsModal").classList.add("hidden");
+  });
+  document.getElementById("toggleAddBillFormBtn")?.addEventListener("click", () => {
+    triggerHaptic("light");
+    const formEl = document.getElementById("billEditorForm");
+    if (formEl && !formEl.classList.contains("hidden") && !state.editingBillId) {
+      closeBillEditorForm();
+    } else {
+      openBillEditorForm(null);
+    }
+  });
+  document.getElementById("cancelBillBtn")?.addEventListener("click", () => {
+    triggerHaptic("light");
+    closeBillEditorForm();
+  });
+
+  document.getElementById("billEditorForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (state.mutationInFlight) return;
+    const errEl = document.getElementById("billFormError");
+    const saveBtn = document.getElementById("saveBillBtn");
+    errEl?.classList.add("hidden");
+
+    const nameVal = String(document.getElementById("billNameInput")?.value || "").trim();
+    const rawAmt = String(document.getElementById("billAmountInput")?.value || "").trim();
+    const amountVal = rawAmt && !rawAmt.startsWith("-") ? Number(rawAmt.replace(",", ".")) : NaN;
+    const dayVal = Number(String(document.getElementById("billDayInput")?.value || "").trim());
+
+    if (!nameVal || nameVal.length > 80) {
+      if (errEl) {
+        errEl.textContent = "Укажи название платежа (1–80 символов)";
+        errEl.classList.remove("hidden");
+      }
+      return;
+    }
+    if (!Number.isFinite(amountVal) || amountVal <= 0 || amountVal > 100000000) {
+      if (errEl) {
+        errEl.textContent = "Укажи положительную сумму больше €0";
+        errEl.classList.remove("hidden");
+      }
+      return;
+    }
+    if (!Number.isInteger(dayVal) || dayVal < 1 || dayVal > 31) {
+      if (errEl) {
+        errEl.textContent = "Укажи день месяца от 1 до 31";
+        errEl.classList.remove("hidden");
+      }
+      return;
+    }
+
+    const roundedAmt = Math.round(amountVal * 100) / 100;
+    const ym = getCurrentYearMonth();
+
+    if (!state.apiUrl) {
+      if (state.editingBillId) {
+        const idx = state.bills.findIndex((b) => String(b.id) === String(state.editingBillId));
+        if (idx >= 0) {
+          state.bills[idx] = { ...state.bills[idx], name: nameVal, amount: roundedAmt, dayOfMonth: dayVal };
+        }
+      } else {
+        state.bills.push({
+          id: "bill-" + Date.now(),
+          name: nameVal,
+          amount: roundedAmt,
+          dayOfMonth: dayVal,
+          enabled: true,
+          paid: false,
+          paidMonth: null
+        });
+      }
+      saveBills();
+      closeBillEditorForm();
+      renderBillsModal();
+      renderAll();
+      showToast("Счёт сохранён (DEMO)");
+      return;
+    }
+
+    if (!hasTelegramAuth()) {
+      if (errEl) {
+        errEl.textContent = "В режиме LIVE нужен вход через Telegram";
+        errEl.classList.remove("hidden");
+      }
+      return;
+    }
+
+    state.mutationInFlight = true;
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      let res;
+      if (state.editingBillId) {
+        const existing = state.bills.find((b) => String(b.id) === String(state.editingBillId));
+        res = await apiCallN8n("bill_update", {
+          id: state.editingBillId,
+          name: nameVal,
+          amount: roundedAmt,
+          dayOfMonth: dayVal,
+          enabled: existing ? isBillEnabled(existing) : true,
+          yearMonth: ym
+        }, { returnError: true });
+      } else {
+        res = await apiCallN8n("bill_create", {
+          name: nameVal,
+          amount: roundedAmt,
+          dayOfMonth: dayVal,
+          enabled: true,
+          yearMonth: ym
+        }, { returnError: true });
+      }
+
+      if (!res || !res.ok) {
+        markSyncFailure(res?.error);
+        if (errEl) {
+          errEl.textContent = `Ошибка сохранения: ${res?.error || "нет связи с D1"}`;
+          errEl.classList.remove("hidden");
+        }
+        return;
+      }
+
+      applyServerPlanner(res.planner, ym);
+      markSyncSuccess();
+      closeBillEditorForm();
+      renderBillsModal();
+      renderAll();
+      showToast("Счёт сохранён в D1");
+    } finally {
+      state.mutationInFlight = false;
+      if (saveBtn) saveBtn.disabled = false;
+    }
   });
 
   // Шторка Сплита 50/50
@@ -2487,6 +2968,7 @@ function initEvents() {
     state.apiUrl = candidateUrl;
     localStorage.setItem(STORAGE_KEY_API, state.apiUrl);
     loadActiveModeTransactions();
+    loadActiveModePlanner();
     updateModeBadge();
     renderAll();
     if (!hasTelegramAuth()) {
@@ -2509,10 +2991,13 @@ function initEvents() {
       document.getElementById("apiUrlInput").value = "";
       state.transactions = getInitialDemoTransactions();
       state.bills = getDefaultMonthlyBills();
+      state.savingsGoal = 200;
+      state.plannerConfigured = true;
       state.syncState = "demo";
       state.showingCachedCopy = false;
       saveTransactions();
       saveBills();
+      localStorage.setItem(STORAGE_KEY_SAVINGS, "200");
       updateModeBadge();
       renderAll();
       settingsModal.classList.add("hidden");
@@ -2523,6 +3008,7 @@ function initEvents() {
     state.apiUrl = document.getElementById("apiUrlInput").value.trim();
     localStorage.setItem(STORAGE_KEY_API, state.apiUrl);
     loadActiveModeTransactions();
+    loadActiveModePlanner();
     updateModeBadge();
     renderAll();
     settingsModal.classList.add("hidden");
