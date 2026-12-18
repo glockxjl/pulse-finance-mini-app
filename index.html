@@ -77,11 +77,37 @@
               >ⓘ</button>
             </div>
             <div class="vault-daily-safe sensitive-num" id="summaryBalance">€0.00</div>
-            <div class="vault-payday-line" id="paydayCountdownLine">До зарплаты — 0 дней</div>
           </div>
           <button class="swedbank-badge-btn" id="quickImportBankBtn">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
             <span>Swedbank</span>
+          </button>
+        </div>
+
+        <div class="vault-payday-row">
+          <div class="vault-payday-line" id="paydayCountdownLine">До зарплаты — 0 дней</div>
+          <button
+            type="button"
+            class="whatif-trigger-btn"
+            id="openWhatIfBtn"
+            aria-label="Открыть симулятор покупок Что если?"
+            title="Проверить покупку до зарплаты"
+          >
+            <span class="whatif-pill">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="4" y="2" width="16" height="20" rx="3"/>
+                <line x1="8" y1="6" x2="16" y2="6"/>
+                <line x1="8" y1="11" x2="8.01" y2="11"/>
+                <line x1="12" y1="11" x2="12.01" y2="11"/>
+                <line x1="16" y1="11" x2="16.01" y2="11"/>
+                <line x1="8" y1="15" x2="8.01" y2="15"/>
+                <line x1="12" y1="15" x2="12.01" y2="15"/>
+                <line x1="16" y1="15" x2="16.01" y2="15"/>
+                <line x1="8" y1="19" x2="12" y2="19"/>
+                <line x1="16" y1="19" x2="16.01" y2="19"/>
+              </svg>
+              <span>Что если?</span>
+            </span>
           </button>
         </div>
 
@@ -593,6 +619,80 @@
             <button type="submit" class="cta-submit" id="confirmReconcileBtn">Подтвердить сверку</button>
           </div>
         </form>
+      </div>
+    </div>
+
+    <!-- ШТОРКА 9: ИНТЕРАКТИВНЫЙ СИМУЛЯТОР ПОКУПОК «ЧТО ЕСЛИ?» -->
+    <div class="sheet-backdrop hidden" id="whatIfModal" role="dialog" aria-modal="true" aria-labelledby="whatIfModalTitle">
+      <div class="sheet-panel whatif-sheet-panel">
+        <div class="sheet-handle"></div>
+        <div class="sheet-top">
+          <h3 id="whatIfModalTitle">Что если купить?</h3>
+          <button type="button" class="icon-close" id="closeWhatIfModalBtn" aria-label="Закрыть симулятор">✕</button>
+        </div>
+
+        <div class="whatif-amount-block">
+          <label for="whatIfAmountInput" class="whatif-field-label">Стоимость покупки</label>
+          <div class="whatif-amount-stage">
+            <span class="euro-sign">€</span>
+            <input
+              type="text"
+              id="whatIfAmountInput"
+              inputmode="decimal"
+              autocomplete="off"
+              enterkeyhint="done"
+              placeholder="0.00"
+              aria-describedby="whatIfInputError"
+            />
+          </div>
+          <div class="form-error hidden" id="whatIfInputError" role="alert" style="margin-top: 8px; margin-bottom: 0;"></div>
+        </div>
+
+        <div class="whatif-quick-row" id="whatIfQuickAmounts" role="group" aria-label="Быстрые суммы">
+          <button type="button" class="whatif-chip" data-whatif-amt="25">€25</button>
+          <button type="button" class="whatif-chip" data-whatif-amt="50">€50</button>
+          <button type="button" class="whatif-chip" data-whatif-amt="100">€100</button>
+          <button type="button" class="whatif-chip" data-whatif-amt="250">€250</button>
+        </div>
+
+        <div class="whatif-unavailable hidden" id="whatIfUnavailableBox">
+          Расчёт сейчас недоступен: дождись загрузки достоверных данных D1 или переключи режим на DEMO.
+        </div>
+
+        <div class="whatif-results" id="whatIfResultsSection">
+          <div class="whatif-daily-card">
+            <div class="whatif-daily-title">Дневной бюджет</div>
+            <div class="whatif-daily-compare" id="whatIfDailyCompare">
+              <span class="sensitive-num" id="whatIfDailyBefore">€0.00</span>
+              <span class="whatif-arrow" id="whatIfDailyArrow">→</span>
+              <span class="sensitive-num" id="whatIfDailyAfter">€0.00</span>
+            </div>
+            <div class="whatif-daily-delta" id="whatIfDailyDelta">Введи стоимость покупки</div>
+          </div>
+
+          <div class="whatif-metrics-list">
+            <div class="whatif-metric-row">
+              <span>Баланс после покупки</span>
+              <strong class="sensitive-num" id="whatIfBalanceAfter">€0.00</strong>
+            </div>
+            <div class="whatif-metric-row">
+              <span>Свободно до зарплаты</span>
+              <strong class="sensitive-num" id="whatIfAvailableAfter">€0.00</strong>
+            </div>
+            <div class="whatif-metric-row">
+              <span>До зарплаты</span>
+              <strong id="whatIfDaysLeft">0 дней</strong>
+            </div>
+          </div>
+
+          <div class="whatif-status-box neutral hidden" id="whatIfStatusBox" aria-live="polite">
+            <div class="whatif-status-badge" id="whatIfStatusLabel">Оценка</div>
+            <div class="whatif-status-text" id="whatIfStatusText"></div>
+          </div>
+        </div>
+
+        <button type="button" class="whatif-buy-btn" id="whatIfBuyBtn" disabled>Купил</button>
+        <div class="whatif-footnote">Расчёт без списания</div>
       </div>
     </div>
 

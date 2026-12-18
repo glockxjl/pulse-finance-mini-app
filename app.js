@@ -50,6 +50,11 @@ const STORAGE_KEY_PRIVACY = "finance_mini_app_privacy_v1";
 const STORAGE_KEY_LEARNED = "finance_mini_app_learned_merchants_v1";
 const DEFAULT_API_URL = "https://pulse-api.dragonfantom2007.workers.dev";
 const DEFAULT_N8N_TEST_WEBHOOK = DEFAULT_API_URL;
+const WHATIF_THRESHOLDS = {
+  GREEN_MAX_PCT: 0.25,
+  YELLOW_MAX_PCT: 0.60,
+  ORANGE_MAX_PCT: 1.00
+};
 
 function hasTelegramAuth() {
   return Boolean(window.Telegram?.WebApp?.initData && String(window.Telegram.WebApp.initData).trim().length > 0);
@@ -373,6 +378,7 @@ const state = {
   pendingRefundExternalId: null,
   pendingReconcileExternalId: null,
   lastRenderedVilniusDate: getTodayVilniusIso(),
+  lastHomeMetrics: null,
   apiUrl: (() => {
     const saved = localStorage.getItem(STORAGE_KEY_API);
     if (saved && (saved.includes("/webhook-test/finance-mini-app-test") || saved.includes("glockxjl.app.n8n.cloud"))) {
@@ -403,7 +409,8 @@ const SHEET_IDS = [
   "sharedModal",
   "txDetailModal",
   "settingsModal",
-  "reconcileModal"
+  "reconcileModal",
+  "whatIfModal"
 ];
 
 function getAnyOpenSheetId() {
@@ -460,7 +467,13 @@ function initTelegramWebApp() {
       });
     }
     // Автоматический отслеживатель открытия/закрытия шторок для BackButton
-    const observer = new MutationObserver(() => syncTelegramBackButton());
+    const observer = new MutationObserver(() => {
+      const whatIfEl = document.getElementById("whatIfModal");
+      if (whatIfEl && whatIfEl.classList.contains("hidden")) {
+        resetWhatIfTempState();
+      }
+      syncTelegramBackButton();
+    });
     SHEET_IDS.forEach((id) => {
       const el = document.getElementById(id);
       if (el) observer.observe(el, { attributes: true, attributeFilter: ["class"] });
@@ -1369,6 +1382,9 @@ function renderHeaderPeriodLabel(metrics) {
 }
 
 function renderHome(metrics) {
+  state.lastHomeMetrics = metrics;
+  refreshOpenWhatIfModal();
+
   const {
     cycle,
     remainingDays,
@@ -2261,6 +2277,362 @@ function executeUndoLastReconcile() {
   });
 }
 
+// Интерактивный симулятор покупок «Что если?» (строго фронтенд, без списаний и сетевых запросов)
+function parseWhatIfPurchaseInput(raw) {
+  const normalized = String(raw ?? "").trim().replace(/\s+/g, "");
+  if (!normalized) {
+    return { ok: false, empty: true, error: "" };
+  }
+  if (normalized.startsWith("-")) {
+    return { ok: false, empty: false, error: "Укажи положительную сумму больше €0" };
+  }
+  const unsigned = normalized.startsWith("+") ? normalized.slice(1) : normalized;
+  if (!/^(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(unsigned)) {
+    return { ok: false, empty: false, error: "Введи корректную сумму числом" };
+  }
+  const dotStr = unsigned.replace(",", ".");
+  const parts = dotStr.split(".");
+  if (parts.length === 2 && parts[1].length > 2) {
+    return { ok: false, empty: false, error: "Укажи до двух знаков после запятой (например, 12.50)" };
+  }
+  const num = Number(dotStr);
+  if (!Number.isFinite(num) || num > 100000000) {
+    return { ok: false, empty: false, error: "Укажи корректную сумму" };
+  }
+  const cents = Math.round(num * 100);
+  if (!Number.isFinite(cents) || cents <= 0) {
+    return { ok: false, empty: false, error: "Сумма покупки должна быть больше €0.00" };
+  }
+  return {
+    ok: true,
+    empty: false,
+    cents,
+    value: Number((cents / 100).toFixed(2)),
+    formattedForInput: (cents / 100).toFixed(2)
+  };
+}
+
+function hasReliableWhatIfData(metrics) {
+  if (!metrics || !metrics.cycle) return false;
+  if (!Number.isFinite(metrics.balanceCents) || !Number.isFinite(metrics.availableCents)) return false;
+  const remDays = Number(metrics.remainingDays ?? metrics.cycle.remainingDays);
+  if (!Number.isFinite(remDays) || remDays < 1) return false;
+  if (state.apiUrl) {
+    if (!hasTelegramAuth()) return false;
+    if (!state.serverBalanceState) return false;
+  }
+  return true;
+}
+
+function assessWhatIfPurchase(sim) {
+  const {
+    purchaseCents,
+    balanceCents,
+    availableCents,
+    dailyAfterCents,
+    dailyReductionCents,
+    availableAfterCents,
+    existingDeficitCents,
+    additionalDeficitCents
+  } = sim;
+
+  // 1. В первую очередь проверяем нехватку общего баланса
+  if (purchaseCents > balanceCents) {
+    const shortageCents = purchaseCents - balanceCents;
+    const amtText = formatCentsEUR(shortageCents);
+    return {
+      toneClass: "status-red",
+      label: "Недостаточно средств",
+      text: `По текущему балансу не хватает ${amtText} (оценка по записям PULSE).`,
+      html: `По текущему балансу не хватает <span class="sensitive-num">${escapeHtml(amtText)}</span> (оценка по записям PULSE).`
+    };
+  }
+
+  // 2. Выход за свободный бюджет (при положительном или уже дефицитном остатке; без деления на <= 0)
+  if (availableCents <= 0 || purchaseCents > availableCents) {
+    if (existingDeficitCents > 0) {
+      const exText = formatCentsEUR(existingDeficitCents);
+      const addText = formatCentsEUR(additionalDeficitCents);
+      return {
+        toneClass: "status-red",
+        label: "Выход за бюджет",
+        text: `Дефицит уже ${exText}, покупка добавит ещё ${addText} сверх резервов. Оценка по записям PULSE.`,
+        html: `Дефицит уже <span class="sensitive-num">${escapeHtml(exText)}</span>, покупка добавит ещё <span class="sensitive-num">${escapeHtml(addText)}</span> сверх резервов. Оценка по записям PULSE.`
+      };
+    }
+    const addText = formatCentsEUR(additionalDeficitCents);
+    return {
+      toneClass: "status-red",
+      label: "Выход за бюджет",
+      text: `Для покупки потребуется ${addText} из зарезервированных средств (оценка по записям PULSE).`,
+      html: `Для покупки потребуется <span class="sensitive-num">${escapeHtml(addText)}</span> из зарезервированных средств (оценка по записям PULSE).`
+    };
+  }
+
+  // Безопасное вычисление доли от положительного свободного остатка
+  const ratio = purchaseCents / availableCents;
+
+  // 3. Зелёный: <= 25% свободного остатка
+  if (ratio <= WHATIF_THRESHOLDS.GREEN_MAX_PCT) {
+    const dailyText = formatCentsEUR(dailyAfterCents);
+    return {
+      toneClass: "status-green",
+      label: "В пределах бюджета",
+      text: `После покупки останется ${dailyText} в день. Резервы сохраняются (оценка по записям PULSE).`,
+      html: `После покупки останется <span class="sensitive-num">${escapeHtml(dailyText)}</span> в день. Резервы сохраняются (оценка по записям PULSE).`
+    };
+  }
+
+  // 4. Жёлтый: > 25% и <= 60%
+  if (ratio <= WHATIF_THRESHOLDS.YELLOW_MAX_PCT) {
+    const redText = formatCentsEUR(dailyReductionCents);
+    const deltaPart = dailyReductionCents > 0
+      ? `Дневной бюджет уменьшится на ${redText}. `
+      : "";
+    const deltaHtml = dailyReductionCents > 0
+      ? `Дневной бюджет уменьшится на <span class="sensitive-num">${escapeHtml(redText)}</span>. `
+      : "";
+    return {
+      toneClass: "status-yellow",
+      label: "Заметная нагрузка",
+      text: `${deltaPart}Счета и накопления сохраняются (оценка по записям PULSE).`,
+      html: `${deltaHtml}Счета и накопления сохраняются (оценка по записям PULSE).`
+    };
+  }
+
+  // 5. Оранжевый: > 60% и <= 100%
+  if (availableAfterCents === 0) {
+    return {
+      toneClass: "status-orange",
+      label: "Крупная покупка",
+      text: "Покупка израсходует весь свободный бюджет (оценка по записям PULSE).",
+      html: "Покупка израсходует весь свободный бюджет (оценка по записям PULSE)."
+    };
+  }
+  const dailyText = formatCentsEUR(dailyAfterCents);
+  return {
+    toneClass: "status-orange",
+    label: "Крупная покупка",
+    text: `До зарплаты останется только ${dailyText} в день (оценка по записям PULSE).`,
+    html: `До зарплаты останется только <span class="sensitive-num">${escapeHtml(dailyText)}</span> в день (оценка по записям PULSE).`
+  };
+}
+
+function computeWhatIfSimulation(metrics, purchaseCents) {
+  if (!metrics || !Number.isFinite(purchaseCents) || purchaseCents <= 0) return null;
+  const balanceCents = Math.trunc(Number(metrics.balanceCents));
+  const availableCents = Math.trunc(Number(metrics.availableCents));
+  const dailySafeCents = Math.trunc(Number(metrics.dailySafeCents));
+  const remainingDays = Math.trunc(Number(metrics.remainingDays));
+  const unpaidBillsCents = Math.trunc(Number(metrics.unpaidBillsCents || 0));
+  const effectiveSavingsCents = Math.trunc(Number(metrics.effectiveSavingsCents || 0));
+  const savingsExcluded = Boolean(metrics.savingsExcluded);
+
+  if (
+    !Number.isFinite(balanceCents) ||
+    !Number.isFinite(availableCents) ||
+    !Number.isFinite(dailySafeCents) ||
+    !Number.isFinite(remainingDays) ||
+    remainingDays < 1
+  ) {
+    return null;
+  }
+
+  const balanceAfterCents = balanceCents - purchaseCents;
+  const availableAfterCents = availableCents - purchaseCents;
+  const dailyAfterCents = Math.max(0, Math.floor(availableAfterCents / remainingDays));
+  const dailyReductionCents = dailySafeCents - dailyAfterCents;
+  const deficitAfterCents = Math.max(0, -availableAfterCents);
+  const existingDeficitCents = Math.max(0, -availableCents);
+  const additionalDeficitCents = deficitAfterCents - existingDeficitCents;
+
+  const base = {
+    purchaseCents,
+    balanceCents,
+    availableCents,
+    dailySafeCents,
+    remainingDays,
+    unpaidBillsCents,
+    effectiveSavingsCents,
+    savingsExcluded,
+    balanceAfterCents,
+    availableAfterCents,
+    dailyAfterCents,
+    dailyReductionCents,
+    deficitAfterCents,
+    existingDeficitCents,
+    additionalDeficitCents
+  };
+
+  return {
+    ...base,
+    assessment: assessWhatIfPurchase(base)
+  };
+}
+
+function updateWhatIfQuickChipsHighlight(rawValue) {
+  const parsed = parseWhatIfPurchaseInput(rawValue);
+  document.querySelectorAll("#whatIfQuickAmounts .whatif-chip").forEach((chip) => {
+    const chipCents = Math.round(Number(chip.getAttribute("data-whatif-amt") || 0) * 100);
+    const isMatch = parsed.ok && parsed.cents === chipCents;
+    chip.classList.toggle("active", isMatch);
+  });
+}
+
+function resetWhatIfTempState() {
+  const inputEl = document.getElementById("whatIfAmountInput");
+  if (inputEl) inputEl.value = "";
+  const errEl = document.getElementById("whatIfInputError");
+  if (errEl) {
+    errEl.textContent = "";
+    errEl.classList.add("hidden");
+  }
+  const buyBtn = document.getElementById("whatIfBuyBtn");
+  if (buyBtn) buyBtn.disabled = true;
+  document.querySelectorAll("#whatIfQuickAmounts .whatif-chip").forEach((chip) => {
+    chip.classList.remove("active");
+  });
+}
+
+function renderWhatIfSimulation() {
+  const inputEl = document.getElementById("whatIfAmountInput");
+  const errEl = document.getElementById("whatIfInputError");
+  const unavailBox = document.getElementById("whatIfUnavailableBox");
+  const resultsSec = document.getElementById("whatIfResultsSection");
+  const dailyBeforeEl = document.getElementById("whatIfDailyBefore");
+  const dailyArrowEl = document.getElementById("whatIfDailyArrow");
+  const dailyAfterEl = document.getElementById("whatIfDailyAfter");
+  const dailyDeltaEl = document.getElementById("whatIfDailyDelta");
+  const balAfterEl = document.getElementById("whatIfBalanceAfter");
+  const availAfterEl = document.getElementById("whatIfAvailableAfter");
+  const daysLeftEl = document.getElementById("whatIfDaysLeft");
+  const statusBox = document.getElementById("whatIfStatusBox");
+  const statusLabelEl = document.getElementById("whatIfStatusLabel");
+  const statusTextEl = document.getElementById("whatIfStatusText");
+  const buyBtn = document.getElementById("whatIfBuyBtn");
+
+  if (!inputEl || !resultsSec || !buyBtn) return;
+
+  const metrics = state.lastHomeMetrics || computeFinancialMetrics(
+    state.transactions,
+    state.bills,
+    state.savingsGoal,
+    state.period,
+    state.customFrom,
+    state.customTo
+  );
+
+  updateWhatIfQuickChipsHighlight(inputEl.value);
+
+  if (!hasReliableWhatIfData(metrics)) {
+    unavailBox?.classList.remove("hidden");
+    resultsSec.classList.add("hidden");
+    errEl?.classList.add("hidden");
+    buyBtn.disabled = true;
+    return;
+  }
+
+  unavailBox?.classList.add("hidden");
+  resultsSec.classList.remove("hidden");
+
+  const parsed = parseWhatIfPurchaseInput(inputEl.value);
+  if (parsed.empty) {
+    errEl?.classList.add("hidden");
+    if (dailyBeforeEl) dailyBeforeEl.textContent = formatCentsEUR(metrics.dailySafeCents);
+    dailyArrowEl?.classList.add("hidden");
+    if (dailyAfterEl) dailyAfterEl.textContent = "";
+    if (dailyDeltaEl) dailyDeltaEl.textContent = "Введи стоимость покупки или выбери сумму выше";
+    if (balAfterEl) balAfterEl.textContent = formatCentsEUR(metrics.balanceCents);
+    if (availAfterEl) availAfterEl.textContent = formatCentsEUR(metrics.availableCents);
+    if (daysLeftEl) daysLeftEl.textContent = pluralDaysRu(metrics.remainingDays);
+    if (statusBox) {
+      statusBox.className = "whatif-status-box neutral hidden";
+    }
+    buyBtn.disabled = true;
+    return;
+  }
+
+  if (!parsed.ok) {
+    if (errEl) {
+      errEl.textContent = parsed.error;
+      errEl.classList.remove("hidden");
+    }
+    if (dailyBeforeEl) dailyBeforeEl.textContent = formatCentsEUR(metrics.dailySafeCents);
+    dailyArrowEl?.classList.add("hidden");
+    if (dailyAfterEl) dailyAfterEl.textContent = "";
+    if (dailyDeltaEl) dailyDeltaEl.textContent = "Исправь сумму для расчёта";
+    if (balAfterEl) balAfterEl.textContent = formatCentsEUR(metrics.balanceCents);
+    if (availAfterEl) availAfterEl.textContent = formatCentsEUR(metrics.availableCents);
+    if (daysLeftEl) daysLeftEl.textContent = pluralDaysRu(metrics.remainingDays);
+    if (statusBox) {
+      statusBox.className = "whatif-status-box neutral hidden";
+    }
+    buyBtn.disabled = true;
+    return;
+  }
+
+  errEl?.classList.add("hidden");
+  const sim = computeWhatIfSimulation(metrics, parsed.cents);
+  if (!sim) {
+    buyBtn.disabled = true;
+    return;
+  }
+
+  if (dailyBeforeEl) dailyBeforeEl.textContent = formatCentsEUR(sim.dailySafeCents);
+  dailyArrowEl?.classList.remove("hidden");
+  if (dailyAfterEl) dailyAfterEl.textContent = formatCentsEUR(sim.dailyAfterCents);
+
+  if (dailyDeltaEl) {
+    if (sim.dailyReductionCents > 0) {
+      dailyDeltaEl.innerHTML = `На <span class="sensitive-num">${formatCentsEUR(sim.dailyReductionCents)}</span> меньше в день`;
+    } else {
+      dailyDeltaEl.textContent = "Дневной бюджет не изменится";
+    }
+  }
+
+  if (balAfterEl) balAfterEl.textContent = formatCentsEUR(sim.balanceAfterCents);
+  if (availAfterEl) availAfterEl.textContent = formatCentsEUR(sim.availableAfterCents);
+  if (daysLeftEl) daysLeftEl.textContent = pluralDaysRu(sim.remainingDays);
+
+  if (statusBox && statusLabelEl && statusTextEl) {
+    statusBox.className = `whatif-status-box ${sim.assessment.toneClass}`;
+    statusLabelEl.textContent = sim.assessment.label;
+    statusTextEl.innerHTML = sim.assessment.html || escapeHtml(sim.assessment.text);
+  }
+
+  buyBtn.disabled = false;
+}
+
+function refreshOpenWhatIfModal() {
+  const modal = document.getElementById("whatIfModal");
+  if (modal && !modal.classList.contains("hidden")) {
+    renderWhatIfSimulation();
+  }
+}
+
+function openWhatIfModal() {
+  triggerHaptic("light");
+  const vaultInfoPopover = document.getElementById("vaultInfoPopover");
+  const vaultInfoBtn = document.getElementById("vaultInfoToggleBtn");
+  if (vaultInfoPopover) vaultInfoPopover.classList.add("hidden");
+  if (vaultInfoBtn) vaultInfoBtn.setAttribute("aria-expanded", "false");
+
+  closeAllSheets();
+  resetWhatIfTempState();
+  renderWhatIfSimulation();
+  document.getElementById("whatIfModal")?.classList.remove("hidden");
+  syncTelegramBackButton();
+  setTimeout(() => {
+    document.getElementById("whatIfAmountInput")?.focus();
+  }, 50);
+}
+
+function closeWhatIfModal() {
+  document.getElementById("whatIfModal")?.classList.add("hidden");
+  resetWhatIfTempState();
+  syncTelegramBackButton();
+}
+
 // Шторка Совместных расходов 50/50
 function renderSharedModal() {
   const sharedTx = state.transactions.filter((t) => t.category === "Совместные расходы");
@@ -2700,6 +3072,56 @@ function initEvents() {
   document.getElementById("closeReconcileModalBtn")?.addEventListener("click", closeReconcileModal);
   document.getElementById("cancelReconcileBtn")?.addEventListener("click", closeReconcileModal);
   document.getElementById("reconcileUndoInsideBtn")?.addEventListener("click", executeUndoLastReconcile);
+
+  // Симулятор покупок «Что если?»
+  const whatIfBackdrop = document.getElementById("whatIfModal");
+  const whatIfInput = document.getElementById("whatIfAmountInput");
+  document.getElementById("openWhatIfBtn")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openWhatIfModal();
+  });
+  document.getElementById("closeWhatIfModalBtn")?.addEventListener("click", () => {
+    triggerHaptic("light");
+    closeWhatIfModal();
+  });
+  whatIfBackdrop?.addEventListener("click", (e) => {
+    if (e.target === whatIfBackdrop) {
+      triggerHaptic("light");
+      closeWhatIfModal();
+    }
+  });
+  whatIfInput?.addEventListener("input", () => {
+    renderWhatIfSimulation();
+  });
+  whatIfInput?.addEventListener("focus", () => {
+    setTimeout(() => {
+      whatIfInput.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }, 150);
+  });
+  document.querySelectorAll("#whatIfQuickAmounts .whatif-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      triggerHaptic("light");
+      const amtVal = chip.getAttribute("data-whatif-amt") || "";
+      if (whatIfInput) {
+        whatIfInput.value = amtVal;
+      }
+      renderWhatIfSimulation();
+    });
+  });
+  document.getElementById("whatIfBuyBtn")?.addEventListener("click", () => {
+    const parsed = parseWhatIfPurchaseInput(whatIfInput?.value || "");
+    if (!parsed.ok) return;
+    const metrics = state.lastHomeMetrics;
+    if (!hasReliableWhatIfData(metrics)) return;
+    const amountForForm = parsed.formattedForInput;
+    closeWhatIfModal();
+    openFormModal("expense");
+    const txAmountEl = document.getElementById("txAmount");
+    if (txAmountEl) {
+      txAmountEl.value = amountForForm;
+    }
+    updateSplitPreview();
+  });
   document.getElementById("reconcileActualInput")?.addEventListener("input", () => {
     state.pendingReconcileExternalId = null;
     updateReconcilePreview();
