@@ -40,8 +40,12 @@ const STORAGE_KEY_LIVE_TX = "finance_mini_app_live_tx_v1";
 const STORAGE_KEY_API = "finance_mini_app_api_url_v1";
 const STORAGE_KEY_SAVINGS = "finance_mini_app_savings_goal_v1";
 const STORAGE_KEY_BILLS = "finance_mini_app_bills_v1";
+const STORAGE_KEY_DEMO_ADJUSTMENTS = "finance_mini_app_demo_adjustments_v1";
+const STORAGE_KEY_DEMO_CYCLE_SAVINGS = "finance_mini_app_demo_cycle_savings_v1";
 const STORAGE_KEY_LIVE_PLANNER = "finance_mini_app_live_planner_v1";
+const STORAGE_KEY_LIVE_BALANCE = "finance_mini_app_live_balance_v1";
 const STORAGE_KEY_LIMITS = "finance_mini_app_cat_limits_v1";
+const PAYDAY_DAY = 7;
 const STORAGE_KEY_PRIVACY = "finance_mini_app_privacy_v1";
 const STORAGE_KEY_LEARNED = "finance_mini_app_learned_merchants_v1";
 const DEFAULT_API_URL = "https://pulse-api.dragonfantom2007.workers.dev";
@@ -64,17 +68,141 @@ function getInitialDemoTransactions() {
   ];
 }
 
+function pad2(n) {
+  return String(n).padStart(2, "0");
+}
+
+function getTodayVilniusIso(nowDate = new Date()) {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Europe/Vilnius",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).format(nowDate).slice(0, 10);
+  } catch {
+    const y = nowDate.getFullYear();
+    const m = pad2(nowDate.getMonth() + 1);
+    const d = pad2(nowDate.getDate());
+    return `${y}-${m}-${d}`;
+  }
+}
+
 function getCurrentYearMonth(nowDate = new Date()) {
-  const y = nowDate.getFullYear();
-  const m = String(nowDate.getMonth() + 1).padStart(2, "0");
-  return `${y}-${m}`;
+  return getTodayVilniusIso(nowDate).slice(0, 7);
 }
 
 function getTodayIsoLocal(nowDate = new Date()) {
-  const y = nowDate.getFullYear();
-  const m = String(nowDate.getMonth() + 1).padStart(2, "0");
-  const d = String(nowDate.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+  return getTodayVilniusIso(nowDate);
+}
+
+function getDaysInYearMonth(y, m) {
+  return new Date(Date.UTC(y, m, 0)).getUTCDate();
+}
+
+function getPayCycleInfo(refDateOrDate = new Date()) {
+  const refIso = typeof refDateOrDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(refDateOrDate)
+    ? refDateOrDate
+    : getTodayVilniusIso(refDateOrDate instanceof Date ? refDateOrDate : new Date());
+  const [y, m, d] = refIso.split("-").map(Number);
+
+  let startY, startM, endY, endM;
+  if (d >= PAYDAY_DAY) {
+    startY = y;
+    startM = m;
+    endY = m === 12 ? y + 1 : y;
+    endM = m === 12 ? 1 : m + 1;
+  } else {
+    startY = m === 1 ? y - 1 : y;
+    startM = m === 1 ? 12 : m - 1;
+    endY = y;
+    endM = m;
+  }
+
+  const startYm = `${startY}-${pad2(startM)}`;
+  const endYm = `${endY}-${pad2(endM)}`;
+  const cycleStart = `${startYm}-${pad2(PAYDAY_DAY)}`;
+  const cycleEnd = `${endYm}-${pad2(PAYDAY_DAY - 1)}`;
+  const nextPayday = `${endYm}-${pad2(PAYDAY_DAY)}`;
+
+  const todayUtc = Date.UTC(y, m - 1, d);
+  const nextPaydayUtc = Date.UTC(endY, endM - 1, PAYDAY_DAY);
+  const remainingDays = Math.max(1, Math.round((nextPaydayUtc - todayUtc) / 86400000));
+
+  return {
+    today: refIso,
+    cycleKey: cycleStart,
+    cycleStart,
+    cycleEnd,
+    nextPayday,
+    startYm,
+    endYm,
+    remainingDays
+  };
+}
+
+function getBillCycleOccurrence(dayOfMonth, cycleInfo = getPayCycleInfo()) {
+  const dayNum = Math.min(31, Math.max(1, parseInt(dayOfMonth, 10) || 1));
+  if (dayNum >= PAYDAY_DAY) {
+    const [sy, sm] = cycleInfo.startYm.split("-").map(Number);
+    const effectiveDay = Math.min(dayNum, getDaysInYearMonth(sy, sm));
+    return {
+      dayOfMonth: dayNum,
+      dueYearMonth: cycleInfo.startYm,
+      dueDate: `${cycleInfo.startYm}-${pad2(effectiveDay)}`,
+      effectiveDay,
+      adjusted: effectiveDay !== dayNum
+    };
+  }
+  const [ey, em] = cycleInfo.endYm.split("-").map(Number);
+  const effectiveDay = Math.min(dayNum, getDaysInYearMonth(ey, em));
+  return {
+    dayOfMonth: dayNum,
+    dueYearMonth: cycleInfo.endYm,
+    dueDate: `${cycleInfo.endYm}-${pad2(effectiveDay)}`,
+    effectiveDay,
+    adjusted: effectiveDay !== dayNum
+  };
+}
+
+const MONTH_NAMES_GEN_SHORT = [
+  "янв.", "фев.", "мар.", "апр.", "мая", "июн.",
+  "июл.", "авг.", "сен.", "окт.", "ноя.", "дек."
+];
+
+function formatShortDateRu(isoDate) {
+  const parts = String(isoDate || "").slice(0, 10).split("-");
+  if (parts.length !== 3) return String(isoDate || "");
+  const d = parseInt(parts[2], 10);
+  const mIdx = parseInt(parts[1], 10) - 1;
+  return `${d} ${MONTH_NAMES_GEN_SHORT[mIdx] || parts[1]}`;
+}
+
+function pluralDaysRu(n) {
+  const abs = Math.abs(Math.trunc(Number(n) || 0));
+  const mod100 = abs % 100;
+  const mod10 = abs % 10;
+  if (mod100 >= 11 && mod100 <= 14) return `${abs} дней`;
+  if (mod10 === 1) return `${abs} день`;
+  if (mod10 >= 2 && mod10 <= 4) return `${abs} дня`;
+  return `${abs} дней`;
+}
+
+function parseSignedMoneyInput(raw) {
+  const str = String(raw ?? "").trim().replace(/\s+/g, "").replace(/[−–]/g, "-");
+  if (!str || !/^[+-]?\d+(?:[.,]\d+)?$/.test(str)) return null;
+  const num = Number(str.replace(",", "."));
+  if (!Number.isFinite(num) || Math.abs(num) > 100000000) return null;
+  const cents = Math.round(num * 100);
+  return { cents, value: Number((cents / 100).toFixed(2)) };
+}
+
+function formatCentsEUR(cents, signed = false) {
+  const c = Math.trunc(Number(cents) || 0);
+  const absStr = (Math.abs(c) / 100).toFixed(2);
+  if (c < 0) return `−€${absStr}`;
+  if (signed && c > 0) return `+€${absStr}`;
+  return `€${absStr}`;
 }
 
 function parseBillDayNumber(bill) {
@@ -91,7 +219,7 @@ function getEffectiveBillDay(dayOfMonth, yearMonth = getCurrentYearMonth()) {
   const parts = String(yearMonth).split("-");
   const y = parseInt(parts[0], 10) || new Date().getFullYear();
   const m = parseInt(parts[1], 10) || (new Date().getMonth() + 1);
-  const daysInMonth = new Date(y, m, 0).getDate();
+  const daysInMonth = getDaysInYearMonth(y, m);
   const effectiveDay = Math.min(dayNum, daysInMonth);
   return {
     dayOfMonth: dayNum,
@@ -114,6 +242,46 @@ function isBillEnabled(bill) {
 
 function isBillPaidForMonth(bill, yearMonth = getCurrentYearMonth()) {
   return Boolean(bill && isBillEnabled(bill) && bill.paid === true && bill.paidMonth === yearMonth);
+}
+
+function isBillPaidForCycle(bill, cycleInfo = getPayCycleInfo()) {
+  if (!bill || !isBillEnabled(bill)) return false;
+  const occ = getBillCycleOccurrence(parseBillDayNumber(bill), cycleInfo);
+  if (bill.paidMonths && typeof bill.paidMonths === "object") {
+    return Boolean(bill.paidMonths[occ.dueYearMonth]);
+  }
+  return Boolean(bill.paid === true && bill.paidMonth === occ.dueYearMonth);
+}
+
+function normalizeBillsForCycle(bills, cycleInfo = getPayCycleInfo()) {
+  if (!Array.isArray(bills)) return [];
+  return bills.map((b, idx) => {
+    const enabled = b?.enabled !== false;
+    const dayOfMonth = parseBillDayNumber(b);
+    const occ = getBillCycleOccurrence(dayOfMonth, cycleInfo);
+    let isPaid = false;
+    if (enabled) {
+      if (b?.paidMonths && typeof b.paidMonths === "object") {
+        isPaid = Boolean(b.paidMonths[occ.dueYearMonth]);
+      } else {
+        isPaid = Boolean(b && b.paid === true && b.paidMonth === occ.dueYearMonth);
+      }
+    }
+    return {
+      id: String(b?.id ?? `bill-${idx + 1}`),
+      name: String(b?.name || "Счёт").trim(),
+      amount: Math.round(Math.max(0, Number(b?.amount || 0)) * 100) / 100,
+      dayOfMonth,
+      enabled,
+      dueYearMonth: occ.dueYearMonth,
+      dueDate: occ.dueDate,
+      effectiveDay: occ.effectiveDay,
+      adjusted: occ.adjusted,
+      paid: isPaid,
+      paidMonth: isPaid ? occ.dueYearMonth : null,
+      paidMonths: b?.paidMonths && typeof b.paidMonths === "object" ? { ...b.paidMonths } : (isPaid ? { [occ.dueYearMonth]: true } : {})
+    };
+  });
 }
 
 function normalizeBillsForMonth(bills, yearMonth = getCurrentYearMonth()) {
@@ -187,7 +355,11 @@ const state = {
   focusedDonutCategory: null,
   privacyMasked: localStorage.getItem(STORAGE_KEY_PRIVACY) === "1",
   savingsGoal: 0,
+  savingsExcludedForCycle: false,
   plannerConfigured: false,
+  serverBalanceState: null,
+  demoAdjustments: [],
+  demoCycleSavingsExcluded: {},
   parsedBankTx: [],
   syncState: "demo",
   lastSyncAt: null,
@@ -199,6 +371,8 @@ const state = {
   pendingSmartInputKey: "",
   pendingDupExternalId: null,
   pendingRefundExternalId: null,
+  pendingReconcileExternalId: null,
+  lastRenderedVilniusDate: getTodayVilniusIso(),
   apiUrl: (() => {
     const saved = localStorage.getItem(STORAGE_KEY_API);
     if (saved && (saved.includes("/webhook-test/finance-mini-app-test") || saved.includes("glockxjl.app.n8n.cloud"))) {
@@ -228,7 +402,8 @@ const SHEET_IDS = [
   "billsModal",
   "sharedModal",
   "txDetailModal",
-  "settingsModal"
+  "settingsModal",
+  "reconcileModal"
 ];
 
 function getAnyOpenSheetId() {
@@ -351,13 +526,61 @@ function loadActiveModeTransactions() {
   }
 }
 
+function saveDemoAdjustments() {
+  localStorage.setItem(STORAGE_KEY_DEMO_ADJUSTMENTS, JSON.stringify(state.demoAdjustments || []));
+}
+
+function saveDemoCycleSavings() {
+  localStorage.setItem(STORAGE_KEY_DEMO_CYCLE_SAVINGS, JSON.stringify(state.demoCycleSavingsExcluded || {}));
+}
+
+function loadActiveModeBalanceState() {
+  if (state.apiUrl) {
+    if (!hasTelegramAuth()) {
+      state.serverBalanceState = null;
+      return;
+    }
+    const rawLiveBal = localStorage.getItem(STORAGE_KEY_LIVE_BALANCE);
+    if (rawLiveBal) {
+      try {
+        const parsed = JSON.parse(rawLiveBal);
+        if (parsed && typeof parsed === "object" && Number.isFinite(Number(parsed.balanceCents))) {
+          state.serverBalanceState = parsed;
+          return;
+        }
+      } catch {}
+    }
+    state.serverBalanceState = null;
+    return;
+  }
+
+  state.serverBalanceState = null;
+  const rawDemoAdj = localStorage.getItem(STORAGE_KEY_DEMO_ADJUSTMENTS);
+  try {
+    const parsed = rawDemoAdj ? JSON.parse(rawDemoAdj) : [];
+    state.demoAdjustments = Array.isArray(parsed) ? parsed : [];
+  } catch {
+    state.demoAdjustments = [];
+  }
+}
+
+function applyServerBalanceState(balanceState) {
+  if (!balanceState || typeof balanceState !== "object") return;
+  if (!Number.isFinite(Number(balanceState.balanceCents))) return;
+  state.serverBalanceState = { ...balanceState };
+  if (state.apiUrl && hasTelegramAuth()) {
+    localStorage.setItem(STORAGE_KEY_LIVE_BALANCE, JSON.stringify(state.serverBalanceState));
+  }
+}
+
 function loadActiveModePlanner() {
-  const currentYm = getCurrentYearMonth();
+  const cycle = getPayCycleInfo();
   if (state.apiUrl) {
     // В LIVE никогда не переносим демо-счета и демо-копилку (€200) из локального DEMO хранилища
     if (!hasTelegramAuth()) {
       state.bills = [];
       state.savingsGoal = 0;
+      state.savingsExcludedForCycle = false;
       state.plannerConfigured = false;
       return;
     }
@@ -367,12 +590,16 @@ function loadActiveModePlanner() {
         const parsed = JSON.parse(rawLivePlanner);
         state.savingsGoal = Math.max(0, Number(parsed?.monthlySavingsGoal || 0));
         state.plannerConfigured = Boolean(parsed?.configured);
-        state.bills = normalizeBillsForMonth(Array.isArray(parsed?.bills) ? parsed.bills : [], currentYm);
+        state.savingsExcludedForCycle = parsed?.cycleKey === cycle.cycleKey
+          ? Boolean(parsed?.savingsExcludedForCycle)
+          : false;
+        state.bills = normalizeBillsForCycle(Array.isArray(parsed?.bills) ? parsed.bills : [], cycle);
         return;
       } catch {}
     }
     state.bills = [];
     state.savingsGoal = 0;
+    state.savingsExcludedForCycle = false;
     state.plannerConfigured = false;
     return;
   }
@@ -380,30 +607,43 @@ function loadActiveModePlanner() {
   // DEMO режим: автономное локальное хранилище
   const rawSavings = localStorage.getItem(STORAGE_KEY_SAVINGS);
   state.savingsGoal = rawSavings !== null ? Math.max(0, Number(rawSavings) || 0) : 200;
+  const rawCycleSav = localStorage.getItem(STORAGE_KEY_DEMO_CYCLE_SAVINGS);
+  try {
+    const parsedSav = rawCycleSav ? JSON.parse(rawCycleSav) : {};
+    state.demoCycleSavingsExcluded = parsedSav && typeof parsedSav === "object" ? parsedSav : {};
+  } catch {
+    state.demoCycleSavingsExcluded = {};
+  }
+  state.savingsExcludedForCycle = Boolean(state.demoCycleSavingsExcluded[cycle.cycleKey]);
+
   const rawBills = localStorage.getItem(STORAGE_KEY_BILLS);
   try {
     const parsedBills = rawBills ? JSON.parse(rawBills) : getDefaultMonthlyBills();
-    state.bills = normalizeBillsForMonth(parsedBills, currentYm);
+    state.bills = normalizeBillsForCycle(parsedBills, cycle);
   } catch {
-    state.bills = normalizeBillsForMonth(getDefaultMonthlyBills(), currentYm);
+    state.bills = normalizeBillsForCycle(getDefaultMonthlyBills(), cycle);
   }
   state.plannerConfigured = true;
 }
 
-function applyServerPlanner(planner, yearMonth = getCurrentYearMonth()) {
+function applyServerPlanner(planner, refDateIso = getTodayVilniusIso()) {
   if (!planner || typeof planner !== "object") return;
+  const cycle = planner.cycle && planner.cycle.cycleKey ? planner.cycle : getPayCycleInfo(refDateIso);
   const goalVal = Math.max(0, Math.round(Number(planner.monthlySavingsGoal || 0) * 100) / 100);
-  const billsList = normalizeBillsForMonth(Array.isArray(planner.bills) ? planner.bills : [], yearMonth);
+  const billsList = normalizeBillsForCycle(Array.isArray(planner.bills) ? planner.bills : [], cycle);
   state.savingsGoal = goalVal;
   state.bills = billsList;
   state.plannerConfigured = Boolean(planner.configured);
+  state.savingsExcludedForCycle = Boolean(planner.savingsExcludedForCycle);
   if (state.apiUrl && hasTelegramAuth()) {
     localStorage.setItem(
       STORAGE_KEY_LIVE_PLANNER,
       JSON.stringify({
-        yearMonth,
+        yearMonth: cycle.today.slice(0, 7),
+        cycleKey: cycle.cycleKey,
         configured: state.plannerConfigured,
         monthlySavingsGoal: state.savingsGoal,
+        savingsExcludedForCycle: state.savingsExcludedForCycle,
         bills: state.bills
       })
     );
@@ -412,6 +652,7 @@ function applyServerPlanner(planner, yearMonth = getCurrentYearMonth()) {
 
 function loadAllState() {
   loadActiveModeTransactions();
+  loadActiveModeBalanceState();
   loadActiveModePlanner();
 
   const rawLimits = localStorage.getItem(STORAGE_KEY_LIMITS);
@@ -620,23 +861,28 @@ async function syncTransactionsFromServer() {
     state.transactions = [];
     state.bills = [];
     state.savingsGoal = 0;
+    state.savingsExcludedForCycle = false;
     state.plannerConfigured = false;
+    state.serverBalanceState = null;
     markSyncFailure("Нужен вход через Telegram");
     renderAll();
     return { ok: false, error: "Нужен вход через Telegram" };
   }
   markSyncConnecting();
-  const currentYm = getCurrentYearMonth();
-  const res = await apiCallN8n("list", { yearMonth: currentYm }, { returnError: true });
+  const todayIso = getTodayVilniusIso();
+  const res = await apiCallN8n("list", { date: todayIso, yearMonth: todayIso.slice(0, 7) }, { returnError: true });
   if (res && res.ok) {
     state.transactions = normalizeApiTransactions(res);
     saveTransactions();
+    if (res.balanceState) {
+      applyServerBalanceState(res.balanceState);
+    }
     if (res.planner) {
-      applyServerPlanner(res.planner, currentYm);
+      applyServerPlanner(res.planner, todayIso);
     }
     markSyncSuccess();
     renderAll();
-    return { ok: true, count: state.transactions.length };
+    return { ok: true, count: Number(res.balanceState?.txCount ?? state.transactions.length) };
   }
   markSyncFailure(res?.error || "Нет связи с сервером");
   renderAll();
@@ -674,9 +920,12 @@ async function executeServerCreate(txData) {
     return { ok: false, error: res?.error || "Нет связи с сервером — операция не сохранена в D1" };
   }
 
-  const listRes = await apiCallN8n("list", {}, { returnError: true });
+  const todayIso = getTodayVilniusIso();
+  const listRes = await apiCallN8n("list", { date: todayIso, yearMonth: todayIso.slice(0, 7) }, { returnError: true });
   if (listRes && listRes.ok) {
     state.transactions = normalizeApiTransactions(listRes);
+    if (listRes.balanceState) applyServerBalanceState(listRes.balanceState);
+    if (listRes.planner) applyServerPlanner(listRes.planner, todayIso);
   } else if (res.item) {
     const norm = normalizeApiTransactions([res.item])[0];
     if (norm) {
@@ -713,9 +962,12 @@ async function executeServerUpdate(txData) {
     return { ok: false, error: res?.error || "Не удалось сохранить изменения в D1" };
   }
 
-  const listRes = await apiCallN8n("list", {}, { returnError: true });
+  const todayIso = getTodayVilniusIso();
+  const listRes = await apiCallN8n("list", { date: todayIso, yearMonth: todayIso.slice(0, 7) }, { returnError: true });
   if (listRes && listRes.ok) {
     state.transactions = normalizeApiTransactions(listRes);
+    if (listRes.balanceState) applyServerBalanceState(listRes.balanceState);
+    if (listRes.planner) applyServerPlanner(listRes.planner, todayIso);
   } else if (res.item) {
     const norm = normalizeApiTransactions([res.item])[0];
     if (norm) {
@@ -756,9 +1008,12 @@ async function executeServerDelete(targetId) {
     return { ok: false, error: res?.error || "Сервер не подтвердил удаление операции" };
   }
 
-  const listRes = await apiCallN8n("list", {}, { returnError: true });
+  const todayIso = getTodayVilniusIso();
+  const listRes = await apiCallN8n("list", { date: todayIso, yearMonth: todayIso.slice(0, 7) }, { returnError: true });
   if (listRes && listRes.ok) {
     state.transactions = normalizeApiTransactions(listRes);
+    if (listRes.balanceState) applyServerBalanceState(listRes.balanceState);
+    if (listRes.planner) applyServerPlanner(listRes.planner, todayIso);
   } else {
     state.transactions = state.transactions.filter((t) => t !== tx);
   }
@@ -881,7 +1136,7 @@ function parseSmartQuickInput(rawText) {
     isSplitHalf,
     category,
     description: desc,
-    date: new Date().toISOString().slice(0, 10)
+    date: getTodayVilniusIso()
   };
 }
 
@@ -891,21 +1146,27 @@ const MONTH_NAMES_NOM = [
 ];
 
 function getMonthTitleRu(nowDate = new Date()) {
-  return `${MONTH_NAMES_NOM[nowDate.getMonth()]} ${nowDate.getFullYear()}`;
+  const iso = typeof nowDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(nowDate)
+    ? nowDate
+    : getTodayVilniusIso(nowDate instanceof Date ? nowDate : new Date());
+  const [y, m] = iso.split("-").map(Number);
+  return `${MONTH_NAMES_NOM[(m || 1) - 1]} ${y}`;
 }
 
 function filterByPeriod(transactions, period = state.period, customFrom = state.customFrom, customTo = state.customTo, nowDate = new Date()) {
-  const todayStr = getTodayIsoLocal(nowDate);
-  const currentYm = getCurrentYearMonth(nowDate);
+  const todayStr = typeof nowDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(nowDate)
+    ? nowDate
+    : getTodayVilniusIso(nowDate instanceof Date ? nowDate : new Date());
+  const currentYm = todayStr.slice(0, 7);
 
   return transactions.filter((tx) => {
     const txDateStr = String(tx.date).slice(0, 10);
     if (period === "all") return true;
     if (period === "month") return txDateStr.slice(0, 7) === currentYm;
     if (period === "week") {
-      const txTime = new Date(txDateStr + "T00:00:00").getTime();
-      const nowTime = new Date(todayStr + "T00:00:00").getTime();
-      const diffDays = (nowTime - txTime) / (1000 * 60 * 60 * 24);
+      const txTime = new Date(txDateStr + "T00:00:00Z").getTime();
+      const nowTime = new Date(todayStr + "T00:00:00Z").getTime();
+      const diffDays = (nowTime - txTime) / 86400000;
       return diffDays >= 0 && diffDays <= 7;
     }
     if (period === "custom") {
@@ -924,91 +1185,157 @@ function computeFinancialMetrics(
   period = state.period,
   customFrom = state.customFrom,
   customTo = state.customTo,
-  nowDate = new Date()
+  nowDate = new Date(),
+  options = {}
 ) {
-  const currentYm = getCurrentYearMonth(nowDate);
-  const daysInMonth = new Date(nowDate.getFullYear(), nowDate.getMonth() + 1, 0).getDate();
-  const remainingDays = Math.max(1, daysInMonth - nowDate.getDate() + 1);
+  const cycle = getPayCycleInfo(nowDate);
+  const currentYm = cycle.today.slice(0, 7);
+  const [cy, cm] = currentYm.split("-").map(Number);
+  const daysInMonth = getDaysInYearMonth(cy, cm);
+  const remainingDays = cycle.remainingDays;
 
-  let allIncome = 0;
-  let allExpense = 0;
-  let monthIncome = 0;
-  let monthExpense = 0;
-  let allSharedExpense = 0;
-  let allPartnerRefunds = 0;
+  let loadedIncomeCents = 0;
+  let loadedExpenseCents = 0;
+  let monthIncomeCents = 0;
+  let monthExpenseCents = 0;
+  let allSharedExpenseCents = 0;
+  let allPartnerRefundsCents = 0;
 
   for (const tx of allTransactions) {
-    const amt = Number(tx.amount) || 0;
+    const amtCents = Math.round((Number(tx.amount) || 0) * 100);
     const isInc = tx.type === "income";
     if (isInc) {
-      allIncome += amt;
-      if (tx.category === "Возврат средств") allPartnerRefunds += amt;
+      loadedIncomeCents += amtCents;
+      if (tx.category === "Возврат средств") allPartnerRefundsCents += amtCents;
     } else {
-      allExpense += amt;
-      if (tx.category === "Совместные расходы") allSharedExpense += amt;
+      loadedExpenseCents += amtCents;
+      if (tx.category === "Совместные расходы") allSharedExpenseCents += amtCents;
     }
     if (String(tx.date).slice(0, 7) === currentYm) {
-      if (isInc) monthIncome += amt;
-      else monthExpense += amt;
+      if (isInc) monthIncomeCents += amtCents;
+      else monthExpenseCents += amtCents;
     }
   }
 
-  const periodTx = sortByDateDesc(filterByPeriod(allTransactions, period, customFrom, customTo, nowDate));
-  let periodIncome = 0;
-  let periodExpense = 0;
+  // Периодная аналитика (доходы/расходы/категории) считается СТРОГО по операциям, корректировки её не искажают
+  const periodTx = sortByDateDesc(filterByPeriod(allTransactions, period, customFrom, customTo, cycle.today));
+  let periodIncomeCents = 0;
+  let periodExpenseCents = 0;
   for (const tx of periodTx) {
-    const amt = Number(tx.amount) || 0;
-    if (tx.type === "income") periodIncome += amt;
-    else periodExpense += amt;
+    const amtCents = Math.round((Number(tx.amount) || 0) * 100);
+    if (tx.type === "income") periodIncomeCents += amtCents;
+    else periodExpenseCents += amtCents;
+  }
+  const periodNetCents = periodIncomeCents - periodExpenseCents;
+
+  // Общий баланс с корректировками: в LIVE берём серверные агрегаты по ВСЕМ строкам D1 (независимо от лимита 500)
+  const serverBS = options.balanceState !== undefined
+    ? options.balanceState
+    : (state.apiUrl ? state.serverBalanceState : null);
+
+  let txIncomeCents = loadedIncomeCents;
+  let txExpenseCents = loadedExpenseCents;
+  let txNetCents = loadedIncomeCents - loadedExpenseCents;
+  let allCount = allTransactions.length;
+  let adjustmentsCount = 0;
+  let adjustmentsTotalCents = 0;
+  let balanceCents = txNetCents;
+  let lastAdjustment = null;
+
+  if (serverBS && Number.isFinite(Number(serverBS.balanceCents))) {
+    txIncomeCents = Math.trunc(Number(serverBS.txIncomeCents || 0));
+    txExpenseCents = Math.trunc(Number(serverBS.txExpenseCents || 0));
+    txNetCents = Math.trunc(Number(serverBS.txNetCents ?? (txIncomeCents - txExpenseCents)));
+    allCount = Math.trunc(Number(serverBS.txCount ?? allTransactions.length));
+    adjustmentsCount = Math.trunc(Number(serverBS.adjustmentsCount || 0));
+    adjustmentsTotalCents = Math.trunc(Number(serverBS.adjustmentsTotalCents || 0));
+    balanceCents = Math.trunc(Number(serverBS.balanceCents));
+    lastAdjustment = serverBS.lastAdjustment || null;
+  } else if (!state.apiUrl) {
+    const adjs = Array.isArray(options.demoAdjustments) ? options.demoAdjustments : (state.demoAdjustments || []);
+    adjustmentsCount = adjs.length;
+    adjustmentsTotalCents = adjs.reduce((acc, a) => acc + Math.trunc(Number(a.deltaCents) || 0), 0);
+    balanceCents = txNetCents + adjustmentsTotalCents;
+    lastAdjustment = adjs.length ? adjs[adjs.length - 1] : null;
   }
 
-  const enabledBills = (bills || []).filter((b) => isBillEnabled(b));
-  const unpaidBillsTotal = Math.round(
-    enabledBills
-      .filter((b) => !isBillPaidForMonth(b, currentYm))
-      .reduce((acc, b) => acc + Number(b.amount || 0), 0) * 100
-  ) / 100;
-  const paidBillsCount = enabledBills.filter((b) => isBillPaidForMonth(b, currentYm)).length;
+  // Обязательные платежи текущего зарплатного цикла (7-е текущего .. 6-е следующего включительно)
+  const normalizedBills = normalizeBillsForCycle(bills || [], cycle);
+  const enabledBills = normalizedBills.filter((b) => isBillEnabled(b));
+  let unpaidBillsCents = 0;
+  let paidBillsCount = 0;
+  for (const b of enabledBills) {
+    if (isBillPaidForCycle(b, cycle)) {
+      paidBillsCount++;
+    } else {
+      unpaidBillsCents += Math.round((Number(b.amount) || 0) * 100);
+    }
+  }
   const enabledBillsCount = enabledBills.length;
 
-  const allNet = Math.round((allIncome - allExpense) * 100) / 100;
-  const periodNet = Math.round((periodIncome - periodExpense) * 100) / 100;
-  const monthNet = Math.round((monthIncome - monthExpense) * 100) / 100;
-  const goal = Math.max(0, Number(savingsGoal || 0));
+  // Резерв накоплений на текущий зарплатный цикл (не вычитается повторно, если отмечено «уже исключены»)
+  const goalCents = Math.round(Math.max(0, Number(savingsGoal || 0)) * 100);
+  const savingsExcluded = options.savingsExcludedForCycle !== undefined
+    ? Boolean(options.savingsExcludedForCycle)
+    : (state.apiUrl ? Boolean(state.savingsExcludedForCycle) : Boolean(state.demoCycleSavingsExcluded?.[cycle.cycleKey]));
+  const effectiveSavingsCents = savingsExcluded ? 0 : goalCents;
 
-  // Формула дневного лимита строго привязана к текущему календарному месяцу (не зависит от фильтра истории!)
-  const freeAfterSavingsAndBills = Math.round((monthNet - goal - unpaidBillsTotal) * 100) / 100;
-  const dailySafe = freeAfterSavingsAndBills > 0
-    ? Math.round((freeAfterSavingsAndBills / remainingDays) * 100) / 100
-    : 0;
+  // Новая формула дневного бюджета:
+  // Доступно = баланс с корректировками − неоплаченные обязательные счета цикла − резерв накоплений цикла
+  // Можно сегодня = max(0, floor(Доступно / оставшиеся_дни_до_7_числа)) с округлением вниз до цента
+  const availableCents = balanceCents - unpaidBillsCents - effectiveSavingsCents;
+  const dailySafeCents = availableCents > 0 ? Math.floor(availableCents / remainingDays) : 0;
+  const deficitCents = availableCents < 0 ? Math.abs(availableCents) : 0;
 
-  const partnerOwes = Math.max(0, Math.round((allSharedExpense - allPartnerRefunds) * 100) / 100);
+  const partnerOwesCents = Math.max(0, allSharedExpenseCents - allPartnerRefundsCents);
 
   return {
+    cycle,
     currentYm,
-    monthTitle: getMonthTitleRu(nowDate),
+    monthTitle: getMonthTitleRu(cycle.today),
     daysInMonth,
     remainingDays,
     periodTx,
-    periodIncome: Math.round(periodIncome * 100) / 100,
-    periodExpense: Math.round(periodExpense * 100) / 100,
-    periodNet,
-    allIncome: Math.round(allIncome * 100) / 100,
-    allExpense: Math.round(allExpense * 100) / 100,
-    allNet,
-    allCount: allTransactions.length,
-    monthIncome: Math.round(monthIncome * 100) / 100,
-    monthExpense: Math.round(monthExpense * 100) / 100,
-    monthNet,
-    goal,
-    unpaidBillsTotal,
+    periodIncomeCents,
+    periodExpenseCents,
+    periodNetCents,
+    periodIncome: Number((periodIncomeCents / 100).toFixed(2)),
+    periodExpense: Number((periodExpenseCents / 100).toFixed(2)),
+    periodNet: Number((periodNetCents / 100).toFixed(2)),
+    txIncomeCents,
+    txExpenseCents,
+    txNetCents,
+    allIncome: Number((txIncomeCents / 100).toFixed(2)),
+    allExpense: Number((txExpenseCents / 100).toFixed(2)),
+    allNet: Number((txNetCents / 100).toFixed(2)),
+    adjustmentsCount,
+    adjustmentsTotalCents,
+    adjustmentsTotal: Number((adjustmentsTotalCents / 100).toFixed(2)),
+    balanceCents,
+    balance: Number((balanceCents / 100).toFixed(2)),
+    lastAdjustment,
+    allCount,
+    monthIncome: Number((monthIncomeCents / 100).toFixed(2)),
+    monthExpense: Number((monthExpenseCents / 100).toFixed(2)),
+    monthNet: Number(((monthIncomeCents - monthExpenseCents) / 100).toFixed(2)),
+    goalCents,
+    goal: Number((goalCents / 100).toFixed(2)),
+    savingsExcluded,
+    effectiveSavingsCents,
+    effectiveSavings: Number((effectiveSavingsCents / 100).toFixed(2)),
+    unpaidBillsCents,
+    unpaidBillsTotal: Number((unpaidBillsCents / 100).toFixed(2)),
     paidBillsCount,
     enabledBillsCount,
-    freeAfterSavingsAndBills,
-    dailySafe,
-    sharedExpense: Math.round(allSharedExpense * 100) / 100,
-    partnerRefunds: Math.round(allPartnerRefunds * 100) / 100,
-    partnerOwes
+    availableCents,
+    freeAfterSavingsAndBills: Number((availableCents / 100).toFixed(2)),
+    deficitCents,
+    deficit: Number((deficitCents / 100).toFixed(2)),
+    dailySafeCents,
+    dailySafe: Number((dailySafeCents / 100).toFixed(2)),
+    sharedExpense: Number((allSharedExpenseCents / 100).toFixed(2)),
+    partnerRefunds: Number((allPartnerRefundsCents / 100).toFixed(2)),
+    partnerOwes: Number((partnerOwesCents / 100).toFixed(2))
   };
 }
 
@@ -1043,24 +1370,32 @@ function renderHeaderPeriodLabel(metrics) {
 
 function renderHome(metrics) {
   const {
-    monthTitle,
+    cycle,
     remainingDays,
     periodTx,
-    periodIncome,
-    periodExpense,
-    periodNet,
-    allIncome,
-    allExpense,
-    allNet,
+    periodIncomeCents,
+    periodExpenseCents,
+    periodNetCents,
+    txIncomeCents,
+    txExpenseCents,
+    txNetCents,
+    adjustmentsCount,
+    adjustmentsTotalCents,
+    balanceCents,
+    lastAdjustment,
     allCount,
     monthIncome,
     monthExpense,
+    goalCents,
     goal,
-    unpaidBillsTotal,
+    savingsExcluded,
+    effectiveSavingsCents,
+    unpaidBillsCents,
     paidBillsCount,
     enabledBillsCount,
-    freeAfterSavingsAndBills,
-    dailySafe,
+    availableCents,
+    deficitCents,
+    dailySafeCents,
     sharedExpense,
     partnerOwes
   } = metrics;
@@ -1070,13 +1405,19 @@ function renderHome(metrics) {
   const pulseScore = Math.min(99, Math.max(40, Math.round(50 + savingsRate * 0.7)));
   document.getElementById("healthScoreBadge").textContent = `${pulseScore} PULSE`;
 
-  // 1. Главный крупный показатель: Общий баланс по всем учтённым операциям PULSE
-  document.getElementById("summaryBalance").textContent = (allNet >= 0 ? "" : "−") + formatEUR(Math.abs(allNet));
+  // 1. Главный крупный показатель: Общий баланс PULSE с корректировками
+  document.getElementById("summaryBalance").textContent = formatCentsEUR(balanceCents);
 
-  // 2. Компактный показатель: Оценка «Можно сегодня» (по текущему календарному месяцу)
-  document.getElementById("dailySafeHero").textContent = formatEUR(dailySafe);
+  // Компактная строка обратного отсчёта до следующей зарплаты (7-го числа)
+  const paydayLineEl = document.getElementById("paydayCountdownLine");
+  if (paydayLineEl) {
+    paydayLineEl.textContent = `До зарплаты — ${pluralDaysRu(remainingDays)} (${formatShortDateRu(cycle.nextPayday)})`;
+  }
 
-  // 3. Компактные доходы и расходы за выбранный период
+  // 2. Компактный показатель: Оценка «Можно сегодня» (до следующей зарплаты, округление вниз до цента)
+  document.getElementById("dailySafeHero").textContent = formatCentsEUR(dailySafeCents);
+
+  // 3. Компактные доходы и расходы за выбранный период (строго без корректировок)
   const periodLabels = {
     week: { bal: "Итог за 7 дн. (Д−Р)", inc: "Доходы (7 дн.)", exp: "Расходы (7 дн.)" },
     month: { bal: "Итог месяца (Д−Р)", inc: "Доходы (мес.)", exp: "Расходы (мес.)" },
@@ -1089,71 +1430,87 @@ function renderHome(metrics) {
   if (incLblEl) incLblEl.textContent = pLbl.inc;
   if (expLblEl) expLblEl.textContent = pLbl.exp;
 
-  document.getElementById("summaryIncome").textContent = "+" + formatEUR(periodIncome);
-  document.getElementById("summaryExpense").textContent = "−" + formatEUR(periodExpense);
+  document.getElementById("summaryIncome").textContent = "+" + formatCentsEUR(periodIncomeCents);
+  document.getElementById("summaryExpense").textContent = "−" + formatCentsEUR(periodExpenseCents);
   document.getElementById("summaryCount").textContent = String(periodTx.length);
 
   // 4. Подробное объяснение внутри всплывающей панели ⓘ (#vaultInfoPopover)
   const allTimeNoteEl = document.getElementById("allTimeSummaryNote");
   if (allTimeNoteEl) {
-    const allSign = allNet >= 0 ? "+" : "−";
-    allTimeNoteEl.textContent =
-      `Баланс по записям (${allCount} опер.): ${allSign}${formatEUR(Math.abs(allNet))} (доходы +${formatEUR(allIncome)}, расходы −${formatEUR(allExpense)}). Оценка по операциям PULSE, не баланс банка Swedbank.`;
+    const adjPart = adjustmentsCount > 0
+      ? `, сверки <span class="sensitive-num">${formatCentsEUR(adjustmentsTotalCents, true)}</span>`
+      : "";
+    allTimeNoteEl.innerHTML =
+      `Баланс PULSE: <strong class="sensitive-num">${formatCentsEUR(balanceCents)}</strong> (операций: ${allCount}, Д−Р <span class="sensitive-num">${formatCentsEUR(txNetCents, true)}</span>: +<span class="sensitive-num">${formatCentsEUR(txIncomeCents)}</span> / −<span class="sensitive-num">${formatCentsEUR(txExpenseCents)}</span>${adjPart}). Оценка по записям, не баланс банка.`;
   }
 
   const periodNetInfoEl = document.getElementById("periodNetInfoRow");
   if (periodNetInfoEl) {
-    const perSign = periodNet >= 0 ? "+" : "−";
-    periodNetInfoEl.textContent =
-      `${pLbl.bal}: ${perSign}${formatEUR(Math.abs(periodNet))} (операций в периоде: ${periodTx.length}).`;
+    periodNetInfoEl.innerHTML =
+      `${escapeHtml(pLbl.bal)}: <strong class="sensitive-num">${formatCentsEUR(periodNetCents, true)}</strong> (операций в периоде: ${periodTx.length}; сверки в статистику не входят).`;
   }
 
-  const formulaBreakdown = `доход мес. €${monthIncome.toFixed(0)} − расход €${monthExpense.toFixed(0)} − копилка €${goal.toFixed(0)} − счета €${unpaidBillsTotal.toFixed(0)}`;
   const subtextEl = document.getElementById("dailySafeSubtext");
   if (subtextEl) {
-    if (monthIncome === 0 && monthExpense === 0) {
-      subtextEl.textContent =
-        `Можно сегодня (${monthTitle}): нет записей за текущий месяц (${formulaBreakdown}).`;
-    } else if (freeAfterSavingsAndBills > 0) {
-      subtextEl.textContent =
-        `Можно сегодня (${monthTitle}): свободно €${freeAfterSavingsAndBills.toFixed(0)} на ${remainingDays} дн. (${formulaBreakdown}).`;
+    const cycleLabel = `${formatShortDateRu(cycle.cycleStart)}–${formatShortDateRu(cycle.cycleEnd)}, зарплата ${formatShortDateRu(cycle.nextPayday)}`;
+    const savingsPart = savingsExcluded && goalCents > 0
+      ? `копилка <span class="sensitive-num">€0.00</span> (уже отложено в цикле)`
+      : `копилка <span class="sensitive-num">${formatCentsEUR(effectiveSavingsCents)}</span>`;
+    const formulaHtml =
+      `баланс <span class="sensitive-num">${formatCentsEUR(balanceCents)}</span> − счета <span class="sensitive-num">${formatCentsEUR(unpaidBillsCents)}</span> − ${savingsPart}`;
+
+    if (availableCents >= 0) {
+      subtextEl.innerHTML =
+        `Цикл (${escapeHtml(cycleLabel)}): доступно <strong class="sensitive-num">${formatCentsEUR(availableCents)}</strong> на ${pluralDaysRu(remainingDays)} → <strong class="sensitive-num">${formatCentsEUR(dailySafeCents)}</strong>/день (${formulaHtml}).`;
     } else {
-      subtextEl.textContent =
-        `Можно сегодня (${monthTitle}): свободный остаток €0, дефицит плана €${Math.abs(freeAfterSavingsAndBills).toFixed(0)} (${formulaBreakdown}).`;
+      subtextEl.innerHTML =
+        `Цикл (${escapeHtml(cycleLabel)}): можно сегодня <strong class="sensitive-num">€0.00</strong>, дефицит <strong class="sensitive-num">${formatCentsEUR(deficitCents)}</strong> на ${pluralDaysRu(remainingDays)} (${formulaHtml}).`;
     }
+  }
+
+  const undoBtn = document.getElementById("undoLastReconcileBtn");
+  if (undoBtn) {
+    undoBtn.classList.toggle("hidden", !lastAdjustment);
   }
 
   // Плитка Сплит 50/50
   document.getElementById("summaryShared").textContent = formatEUR(sharedExpense);
-  document.getElementById("sharedWhoOwesText").textContent =
-    partnerOwes > 0 ? `К возврату тебе: €${partnerOwes.toFixed(2)}` : `Расчёты закрыты ✓`;
+  const sharedWhoEl = document.getElementById("sharedWhoOwesText");
+  if (sharedWhoEl) {
+    sharedWhoEl.innerHTML = partnerOwes > 0
+      ? `К возврату тебе: <span class="sensitive-num">€${partnerOwes.toFixed(2)}</span>`
+      : `Расчёты закрыты ✓`;
+  }
 
-  // Виджет обязательных счетов текущего месяца
+  // Виджет обязательных счетов текущего зарплатного цикла
   const billsSubEl = document.getElementById("billsStatusSub");
   if (billsSubEl) {
     if (enabledBillsCount === 0) {
       billsSubEl.textContent = state.bills.length > 0
         ? `Все счета на паузе (${state.bills.length}) • Нажми для настройки`
         : "План счетов пуст • Нажми, чтобы добавить";
-    } else if (unpaidBillsTotal > 0) {
-      billsSubEl.textContent = `В ${monthTitle}: оплачено ${paidBillsCount} из ${enabledBillsCount} • К оплате: €${unpaidBillsTotal.toFixed(2)}`;
+    } else if (unpaidBillsCents > 0) {
+      billsSubEl.innerHTML = `До ${escapeHtml(formatShortDateRu(cycle.cycleEnd))}: оплачено ${paidBillsCount} из ${enabledBillsCount} • К оплате: <span class="sensitive-num">${formatCentsEUR(unpaidBillsCents)}</span>`;
     } else {
-      billsSubEl.textContent = `Все обязательные счета на ${monthTitle} (${enabledBillsCount}) оплачены ✓`;
+      billsSubEl.textContent = `Все обязательные счета до ${formatShortDateRu(cycle.cycleEnd)} (${enabledBillsCount}) оплачены ✓`;
     }
   }
 
   // Плитка ежемесячного плана накоплений
-  document.getElementById("savingsGoalValue").textContent = "€" + Math.round(goal);
+  document.getElementById("savingsGoalValue").textContent =
+    goalCents % 100 === 0 ? `€${goalCents / 100}` : formatCentsEUR(goalCents);
   document.getElementById("freeAfterSavingsValue").textContent =
-    goal <= 0 ? "План отключён" : "План на месяц";
+    goalCents <= 0
+      ? "План отключён"
+      : (savingsExcluded ? "Отложено в цикле ✓" : "Резерв на цикл");
 
   const circumference = 175.9;
-  const ratio = goal > 0 ? Math.min(1, Math.max(0, (monthIncome - monthExpense) / goal)) : 0;
+  const ratio = goal > 0 ? Math.min(1, Math.max(0, savingsExcluded ? 1 : (monthIncome - monthExpense) / goal)) : 0;
   const offset = circumference - ratio * circumference;
   document.getElementById("savingsRingCircle").style.strokeDashoffset = String(offset.toFixed(1));
 
   // Короткий совет без повторения цифр из карточки
-  renderSmartInsight(periodTx, periodIncome, periodExpense);
+  renderSmartInsight(periodTx, metrics.periodIncome, metrics.periodExpense);
 
   // Лента последних операций по дням
   const recentContainer = document.getElementById("recentTxList");
@@ -1513,6 +1870,17 @@ function renderGoalsModal() {
   const errEl = document.getElementById("goalsFormError");
   if (errEl) errEl.classList.add("hidden");
 
+  const cycle = getPayCycleInfo();
+  const isExcluded = state.apiUrl
+    ? Boolean(state.savingsExcludedForCycle)
+    : Boolean(state.demoCycleSavingsExcluded?.[cycle.cycleKey]);
+  const chkEl = document.getElementById("cycleSavingsExcludedCheck");
+  const lblEl = document.getElementById("cycleSavingsExcludedLabel");
+  if (chkEl) chkEl.checked = isExcluded;
+  if (lblEl) {
+    lblEl.textContent = `Накопления цикла ${formatShortDateRu(cycle.cycleStart)}–${formatShortDateRu(cycle.cycleEnd)} уже отложены (не вычитать повторно)`;
+  }
+
   const demoSection = document.getElementById("demoPocketsSection");
   const pocketsEl = document.getElementById("pocketsList");
   if (!state.apiUrl) {
@@ -1526,9 +1894,9 @@ function renderGoalsModal() {
             <div class="pocket-card">
               <div>
                 <div class="bill-name">${escapeHtml(p.name)}</div>
-                <div class="bill-day">Накоплено €${p.current} из €${p.target} (${pct}%)</div>
+                <div class="bill-day">Накоплено <span class="sensitive-num">€${p.current}</span> из <span class="sensitive-num">€${p.target}</span> (${pct}%)</div>
               </div>
-              <div class="bill-amt">€${p.current}</div>
+              <div class="bill-amt sensitive-num">€${p.current}</div>
             </div>
           `;
         })
@@ -1573,36 +1941,42 @@ function closeBillEditorForm() {
   document.getElementById("billEditorForm")?.classList.add("hidden");
 }
 
-// Шторка Обязательных счетов
+// Шторка Обязательных счетов (по текущему зарплатному циклу 7-е .. 6-е)
 function renderBillsModal() {
   const container = document.getElementById("billsChecklist");
   if (!container) return;
-  const currentYm = getCurrentYearMonth();
+  const cycle = getPayCycleInfo();
+  state.bills = normalizeBillsForCycle(state.bills, cycle);
 
   if (!state.bills.length) {
     container.innerHTML = `<div class="empty-state">Список обязательных счетов пока пуст. Нажми «+ Добавить счёт», чтобы задать ежемесячный платёж.</div>`;
     return;
   }
 
-  container.innerHTML = state.bills
+  // Сортируем по дате наступления внутри текущего зарплатного цикла
+  const sortedBills = [...state.bills].sort((a, b) => String(a.dueDate || "").localeCompare(String(b.dueDate || "")));
+
+  container.innerHTML = sortedBills
     .map((b) => {
       const enabled = isBillEnabled(b);
-      const paidThisMonth = isBillPaidForMonth(b, currentYm);
-      const dueLabel = formatBillDueLabel(b.dayOfMonth, currentYm);
+      const occ = getBillCycleOccurrence(b.dayOfMonth, cycle);
+      const paidInCycle = isBillPaidForCycle(b, cycle);
+      const isOverdue = enabled && !paidInCycle && occ.dueDate < cycle.today;
+      const dueLabel = `${formatShortDateRu(occ.dueDate)}${occ.adjusted ? ` (перенос с ${occ.dayOfMonth}-го)` : ""}`;
       const statusLabel = !enabled
         ? "Отключён"
-        : (paidThisMonth ? `Оплачено (${currentYm})` : `Ожидает оплаты (${currentYm})`);
+        : (paidInCycle ? "Оплачено в цикле" : (isOverdue ? "Просрочен • к оплате" : "Ожидает оплаты"));
       return `
-        <div class="bill-row ${paidThisMonth ? "paid" : ""} ${enabled ? "" : "disabled"}" data-bill-id="${escapeHtml(b.id)}">
+        <div class="bill-row ${paidInCycle ? "paid" : ""} ${enabled ? "" : "disabled"}" data-bill-id="${escapeHtml(b.id)}">
           <div class="bill-left">
-            <div class="bill-check" title="${enabled ? "Отметить оплату" : "Счёт отключён"}">${enabled ? (paidThisMonth ? "✓" : "") : "—"}</div>
+            <div class="bill-check" title="${enabled ? "Отметить оплату" : "Счёт отключён"}">${enabled ? (paidInCycle ? "✓" : "") : "—"}</div>
             <div>
               <div class="bill-name">${escapeHtml(b.name)}</div>
               <div class="bill-day">${escapeHtml(dueLabel)} • ${escapeHtml(statusLabel)}</div>
             </div>
           </div>
           <div class="bill-right-group">
-            <div class="bill-amt">€${Number(b.amount).toFixed(2)}</div>
+            <div class="bill-amt sensitive-num">€${Number(b.amount).toFixed(2)}</div>
             <button type="button" class="bill-action-btn" data-bill-edit="${escapeHtml(b.id)}" title="Изменить">✏️</button>
             <button type="button" class="bill-action-btn" data-bill-toggle-enabled="${escapeHtml(b.id)}" title="${enabled ? "Отключить" : "Включить"}">${enabled ? "⏸" : "▶"}</button>
             <button type="button" class="bill-action-btn danger" data-bill-del="${escapeHtml(b.id)}" title="Удалить">✕</button>
@@ -1620,12 +1994,17 @@ function renderBillsModal() {
       if (!bill || !isBillEnabled(bill)) return;
 
       triggerHaptic("light");
-      const ym = getCurrentYearMonth();
-      const nextPaid = !isBillPaidForMonth(bill, ym);
+      const activeCycle = getPayCycleInfo();
+      const occ = getBillCycleOccurrence(bill.dayOfMonth, activeCycle);
+      const targetYm = occ.dueYearMonth;
+      const nextPaid = !isBillPaidForCycle(bill, activeCycle);
 
       if (!state.apiUrl) {
+        if (!bill.paidMonths || typeof bill.paidMonths !== "object") bill.paidMonths = {};
+        if (nextPaid) bill.paidMonths[targetYm] = true;
+        else delete bill.paidMonths[targetYm];
         bill.paid = nextPaid;
-        bill.paidMonth = nextPaid ? ym : null;
+        bill.paidMonth = nextPaid ? targetYm : null;
         saveBills();
         renderBillsModal();
         renderAll();
@@ -1634,13 +2013,18 @@ function renderBillsModal() {
 
       state.mutationInFlight = true;
       try {
-        const res = await apiCallN8n("bill_payment_set", { billId: bill.id, yearMonth: ym, paid: nextPaid }, { returnError: true });
+        const res = await apiCallN8n("bill_payment_set", {
+          billId: bill.id,
+          yearMonth: targetYm,
+          date: activeCycle.today,
+          paid: nextPaid
+        }, { returnError: true });
         if (!res || !res.ok) {
           markSyncFailure(res?.error);
           showToast(`Ошибка сохранения статуса: ${res?.error || "нет связи"}`);
           return;
         }
-        applyServerPlanner(res.planner, ym);
+        applyServerPlanner(res.planner, activeCycle.today);
         markSyncSuccess();
         renderBillsModal();
         renderAll();
@@ -1667,7 +2051,7 @@ function renderBillsModal() {
       const bill = state.bills.find((x) => String(x.id) === String(billId));
       if (!bill) return;
 
-      const ym = getCurrentYearMonth();
+      const todayIso = getTodayVilniusIso();
       const nextEnabled = !isBillEnabled(bill);
       triggerHaptic("light");
 
@@ -1692,14 +2076,15 @@ function renderBillsModal() {
           amount: bill.amount,
           dayOfMonth: bill.dayOfMonth,
           enabled: nextEnabled,
-          yearMonth: ym
+          date: todayIso,
+          yearMonth: todayIso.slice(0, 7)
         }, { returnError: true });
         if (!res || !res.ok) {
           markSyncFailure(res?.error);
           showToast(`Ошибка обновления счёта: ${res?.error || "нет связи"}`);
           return;
         }
-        applyServerPlanner(res.planner, ym);
+        applyServerPlanner(res.planner, todayIso);
         markSyncSuccess();
         renderBillsModal();
         renderAll();
@@ -1720,7 +2105,7 @@ function renderBillsModal() {
 
       askNativeConfirm(`Удалить счёт «${bill.name}»?`, async () => {
         if (state.mutationInFlight) return;
-        const ym = getCurrentYearMonth();
+        const todayIso = getTodayVilniusIso();
 
         if (!state.apiUrl) {
           state.bills = state.bills.filter((x) => String(x.id) !== String(billId));
@@ -1734,13 +2119,13 @@ function renderBillsModal() {
         state.mutationInFlight = true;
         btn.disabled = true;
         try {
-          const res = await apiCallN8n("bill_delete", { id: bill.id, yearMonth: ym }, { returnError: true });
+          const res = await apiCallN8n("bill_delete", { id: bill.id, date: todayIso, yearMonth: todayIso.slice(0, 7) }, { returnError: true });
           if (!res || !res.ok) {
             markSyncFailure(res?.error);
             showToast(`Ошибка удаления счёта: ${res?.error || "нет связи"}`);
             return;
           }
-          applyServerPlanner(res.planner, ym);
+          applyServerPlanner(res.planner, todayIso);
           markSyncSuccess();
           renderBillsModal();
           renderAll();
@@ -1751,6 +2136,128 @@ function renderBillsModal() {
         }
       });
     });
+  });
+}
+
+// Шторка сверки фактического баланса
+function updateReconcilePreview() {
+  const metrics = computeFinancialMetrics(state.transactions, state.bills, state.savingsGoal, state.period, state.customFrom, state.customTo);
+  const curEl = document.getElementById("recPreviewCurrent");
+  const tgtEl = document.getElementById("recPreviewTarget");
+  const dltEl = document.getElementById("recPreviewDelta");
+  const inputEl = document.getElementById("reconcileActualInput");
+  if (!curEl || !tgtEl || !dltEl || !inputEl) return;
+
+  curEl.textContent = formatCentsEUR(metrics.balanceCents);
+  const parsed = parseSignedMoneyInput(inputEl.value);
+  if (!parsed) {
+    tgtEl.textContent = "—";
+    dltEl.textContent = "€0.00";
+    dltEl.style.color = "";
+    return;
+  }
+
+  const deltaCents = parsed.cents - metrics.balanceCents;
+  tgtEl.textContent = formatCentsEUR(parsed.cents);
+  if (deltaCents === 0) {
+    dltEl.textContent = "€0.00 (совпадает)";
+    dltEl.style.color = "var(--ink-soft)";
+  } else {
+    dltEl.textContent = formatCentsEUR(deltaCents, true);
+    dltEl.style.color = deltaCents > 0 ? "var(--emerald)" : "var(--coral)";
+  }
+}
+
+function renderReconcileModalState() {
+  const metrics = computeFinancialMetrics(state.transactions, state.bills, state.savingsGoal, state.period, state.customFrom, state.customTo);
+  const chkEl = document.getElementById("reconcileSavingsExcludedCheck");
+  const lblEl = document.getElementById("reconcileSavingsExcludedLabel");
+  if (chkEl) chkEl.checked = metrics.savingsExcluded;
+  if (lblEl) {
+    lblEl.textContent = `Накопления цикла ${formatShortDateRu(metrics.cycle.cycleStart)}–${formatShortDateRu(metrics.cycle.cycleEnd)} уже исключены из этого остатка`;
+  }
+
+  const lastBox = document.getElementById("reconcileLastAdjBox");
+  const lastText = document.getElementById("reconcileLastAdjText");
+  if (lastBox && lastText) {
+    if (metrics.lastAdjustment) {
+      const adj = metrics.lastAdjustment;
+      lastText.innerHTML = `Последняя сверка (${escapeHtml(formatShortDateRu(adj.date))}): <strong class="sensitive-num">${formatCentsEUR(adj.deltaCents, true)}</strong>`;
+      lastBox.classList.remove("hidden");
+    } else {
+      lastBox.classList.add("hidden");
+    }
+  }
+  updateReconcilePreview();
+}
+
+function openReconcileModal() {
+  triggerHaptic("light");
+  state.pendingReconcileExternalId = null;
+  const errEl = document.getElementById("reconcileError");
+  if (errEl) errEl.classList.add("hidden");
+  const inputEl = document.getElementById("reconcileActualInput");
+  if (inputEl) inputEl.value = "";
+  renderReconcileModalState();
+  document.getElementById("reconcileModal")?.classList.remove("hidden");
+  inputEl?.focus();
+}
+
+function executeUndoLastReconcile() {
+  if (state.mutationInFlight) return;
+  const metrics = computeFinancialMetrics(state.transactions, state.bills, state.savingsGoal, state.period, state.customFrom, state.customTo);
+  const lastAdj = metrics.lastAdjustment;
+  if (!lastAdj) {
+    showToast("Нет корректировки баланса для отмены");
+    return;
+  }
+
+  askNativeConfirm("Отменить последнюю сверку баланса?", async () => {
+    if (state.mutationInFlight) return;
+    triggerHaptic("medium");
+    if (!state.apiUrl) {
+      state.demoAdjustments.pop();
+      saveDemoAdjustments();
+      renderAll();
+      if (!document.getElementById("reconcileModal")?.classList.contains("hidden")) {
+        renderReconcileModalState();
+      }
+      showToast("Последняя сверка отменена (DEMO)");
+      return;
+    }
+
+    if (!hasTelegramAuth()) {
+      markSyncFailure("Нужен вход через Telegram");
+      showToast("В режиме LIVE нужен вход через Telegram");
+      return;
+    }
+
+    state.mutationInFlight = true;
+    const undoPopoverBtn = document.getElementById("undoLastReconcileBtn");
+    const undoModalBtn = document.getElementById("reconcileUndoInsideBtn");
+    if (undoPopoverBtn) undoPopoverBtn.disabled = true;
+    if (undoModalBtn) undoModalBtn.disabled = true;
+    try {
+      const todayIso = getTodayVilniusIso();
+      const res = await apiCallN8n("balance_reconcile_undo", { id: lastAdj.id, date: todayIso }, { returnError: true });
+      if (!res || !res.ok) {
+        markSyncFailure(res?.error);
+        showToast(`Ошибка отмены сверки: ${res?.error || "нет связи"}`);
+        return;
+      }
+      if (res.balanceState) applyServerBalanceState(res.balanceState);
+      if (res.planner) applyServerPlanner(res.planner, todayIso);
+      markSyncSuccess();
+      renderAll();
+      if (!document.getElementById("reconcileModal")?.classList.contains("hidden")) {
+        renderReconcileModalState();
+      }
+      showToast("Последняя сверка отменена");
+    } finally {
+      state.mutationInFlight = false;
+      if (undoPopoverBtn) undoPopoverBtn.disabled = false;
+      if (undoModalBtn) undoModalBtn.disabled = false;
+    }
   });
 }
 
@@ -2176,6 +2683,120 @@ function initEvents() {
     }
   });
 
+  // Сверка баланса (кнопки внутри панели ⓘ и шторка #reconcileModal)
+  document.getElementById("openReconcileModalBtn")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setVaultPopoverOpen(false);
+    openReconcileModal();
+  });
+  document.getElementById("undoLastReconcileBtn")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setVaultPopoverOpen(false);
+    executeUndoLastReconcile();
+  });
+  const closeReconcileModal = () => {
+    document.getElementById("reconcileModal")?.classList.add("hidden");
+  };
+  document.getElementById("closeReconcileModalBtn")?.addEventListener("click", closeReconcileModal);
+  document.getElementById("cancelReconcileBtn")?.addEventListener("click", closeReconcileModal);
+  document.getElementById("reconcileUndoInsideBtn")?.addEventListener("click", executeUndoLastReconcile);
+  document.getElementById("reconcileActualInput")?.addEventListener("input", () => {
+    state.pendingReconcileExternalId = null;
+    updateReconcilePreview();
+  });
+  document.getElementById("reconcileForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (state.mutationInFlight) return;
+    const errEl = document.getElementById("reconcileError");
+    const submitBtn = document.getElementById("confirmReconcileBtn");
+    errEl?.classList.add("hidden");
+
+    const rawInput = document.getElementById("reconcileActualInput")?.value || "";
+    const parsed = parseSignedMoneyInput(rawInput);
+    if (!parsed) {
+      if (errEl) {
+        errEl.textContent = "Введи фактический остаток числом (например, 420 или 420,50)";
+        errEl.classList.remove("hidden");
+      }
+      return;
+    }
+
+    const savingsExcluded = Boolean(document.getElementById("reconcileSavingsExcludedCheck")?.checked);
+    const cycle = getPayCycleInfo();
+    const metrics = computeFinancialMetrics(state.transactions, state.bills, state.savingsGoal, state.period, state.customFrom, state.customTo);
+
+    if (!state.apiUrl) {
+      state.demoCycleSavingsExcluded[cycle.cycleKey] = savingsExcluded;
+      state.savingsExcludedForCycle = savingsExcluded;
+      saveDemoCycleSavings();
+
+      const deltaCents = parsed.cents - metrics.balanceCents;
+      if (deltaCents !== 0) {
+        state.demoAdjustments.push({
+          id: "adj-" + Date.now(),
+          date: cycle.today,
+          deltaCents,
+          delta: Number((deltaCents / 100).toFixed(2)),
+          targetBalanceCents: parsed.cents,
+          previousBalanceCents: metrics.balanceCents,
+          cycleKey: cycle.cycleKey,
+          externalId: generateAttemptExternalId("DEMO-REC")
+        });
+        saveDemoAdjustments();
+      }
+      triggerHaptic("medium");
+      closeReconcileModal();
+      renderAll();
+      showToast(deltaCents === 0 ? "Баланс уже совпадает (DEMO)" : "Баланс сверен (DEMO)");
+      return;
+    }
+
+    if (!hasTelegramAuth()) {
+      markSyncFailure("Нужен вход через Telegram");
+      if (errEl) {
+        errEl.textContent = "В режиме LIVE нужен вход через Telegram (или переключи на DEMO)";
+        errEl.classList.remove("hidden");
+      }
+      return;
+    }
+
+    if (!state.pendingReconcileExternalId) {
+      state.pendingReconcileExternalId = generateAttemptExternalId("REC");
+    }
+
+    state.mutationInFlight = true;
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await apiCallN8n("balance_reconcile", {
+        actualBalance: parsed.value,
+        date: cycle.today,
+        externalId: state.pendingReconcileExternalId,
+        savingsExcluded
+      }, { returnError: true });
+
+      if (!res || !res.ok) {
+        markSyncFailure(res?.error);
+        if (errEl) {
+          errEl.textContent = `Ошибка сверки: ${res?.error || "нет связи с сервером"}`;
+          errEl.classList.remove("hidden");
+        }
+        return;
+      }
+
+      state.pendingReconcileExternalId = null;
+      if (res.balanceState) applyServerBalanceState(res.balanceState);
+      if (res.planner) applyServerPlanner(res.planner, cycle.today);
+      markSyncSuccess();
+      triggerHaptic("medium");
+      closeReconcileModal();
+      renderAll();
+      showToast(res.unchanged ? "Баланс уже совпадает" : "Баланс сверен и сохранён в D1");
+    } finally {
+      state.mutationInFlight = false;
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+
   // Умная строка ввода одной фразой (на главном экране)
   const smartInput = document.getElementById("smartQuickTextInput");
   const smartPreview = document.getElementById("smartParsePreview");
@@ -2334,8 +2955,8 @@ function initEvents() {
     state.mutationInFlight = true;
     saveGoalBtn.disabled = true;
     try {
-      const ym = getCurrentYearMonth();
-      const res = await apiCallN8n("savings_goal_set", { monthlySavingsGoal: rounded, yearMonth: ym }, { returnError: true });
+      const todayIso = getTodayVilniusIso();
+      const res = await apiCallN8n("savings_goal_set", { monthlySavingsGoal: rounded, date: todayIso, yearMonth: todayIso.slice(0, 7) }, { returnError: true });
       if (!res || !res.ok) {
         markSyncFailure(res?.error);
         if (errEl) {
@@ -2344,7 +2965,7 @@ function initEvents() {
         }
         return;
       }
-      applyServerPlanner(res.planner, ym);
+      applyServerPlanner(res.planner, todayIso);
       markSyncSuccess();
       renderAll();
       document.getElementById("goalsModal").classList.add("hidden");
@@ -2352,6 +2973,64 @@ function initEvents() {
     } finally {
       state.mutationInFlight = false;
       saveGoalBtn.disabled = false;
+    }
+  });
+
+  // Отметка «накопления текущего цикла уже отложены» (защита от двойного резервирования)
+  const cycleSavCheck = document.getElementById("cycleSavingsExcludedCheck");
+  cycleSavCheck?.addEventListener("change", async () => {
+    const errEl = document.getElementById("goalsFormError");
+    errEl?.classList.add("hidden");
+    const nextVal = Boolean(cycleSavCheck.checked);
+    const cycle = getPayCycleInfo();
+
+    if (!state.apiUrl) {
+      state.demoCycleSavingsExcluded[cycle.cycleKey] = nextVal;
+      state.savingsExcludedForCycle = nextVal;
+      saveDemoCycleSavings();
+      renderAll();
+      showToast(nextVal ? "Резерв накоплений этого цикла учтён" : "Резерв накоплений этого цикла снова активен");
+      return;
+    }
+
+    if (state.mutationInFlight) {
+      cycleSavCheck.checked = !nextVal;
+      return;
+    }
+    if (!hasTelegramAuth()) {
+      cycleSavCheck.checked = !nextVal;
+      if (errEl) {
+        errEl.textContent = "В режиме LIVE нужен вход через Telegram";
+        errEl.classList.remove("hidden");
+      }
+      return;
+    }
+
+    state.mutationInFlight = true;
+    cycleSavCheck.disabled = true;
+    try {
+      const res = await apiCallN8n("cycle_savings_set", {
+        savingsExcluded: nextVal,
+        date: cycle.today,
+        cycleKey: cycle.cycleKey
+      }, { returnError: true });
+      if (!res || !res.ok) {
+        cycleSavCheck.checked = !nextVal;
+        markSyncFailure(res?.error);
+        if (errEl) {
+          errEl.textContent = `Ошибка сохранения: ${res?.error || "нет связи с D1"}`;
+          errEl.classList.remove("hidden");
+        }
+        return;
+      }
+      if (res.planner) applyServerPlanner(res.planner, cycle.today);
+      if (res.balanceState) applyServerBalanceState(res.balanceState);
+      markSyncSuccess();
+      renderAll();
+      showToast(nextVal ? "Накопления цикла отмечены как отложенные" : "Резерв накоплений снова учитывается");
+    } finally {
+      state.mutationInFlight = false;
+      cycleSavCheck.disabled = false;
     }
   });
 
@@ -2415,7 +3094,8 @@ function initEvents() {
     }
 
     const roundedAmt = Math.round(amountVal * 100) / 100;
-    const ym = getCurrentYearMonth();
+    const todayIso = getTodayVilniusIso();
+    const ym = todayIso.slice(0, 7);
 
     if (!state.apiUrl) {
       if (state.editingBillId) {
@@ -2431,9 +3111,11 @@ function initEvents() {
           dayOfMonth: dayVal,
           enabled: true,
           paid: false,
-          paidMonth: null
+          paidMonth: null,
+          paidMonths: {}
         });
       }
+      state.bills = normalizeBillsForCycle(state.bills, getPayCycleInfo(todayIso));
       saveBills();
       closeBillEditorForm();
       renderBillsModal();
@@ -2462,6 +3144,7 @@ function initEvents() {
           amount: roundedAmt,
           dayOfMonth: dayVal,
           enabled: existing ? isBillEnabled(existing) : true,
+          date: todayIso,
           yearMonth: ym
         }, { returnError: true });
       } else {
@@ -2470,6 +3153,7 @@ function initEvents() {
           amount: roundedAmt,
           dayOfMonth: dayVal,
           enabled: true,
+          date: todayIso,
           yearMonth: ym
         }, { returnError: true });
       }
@@ -2483,7 +3167,7 @@ function initEvents() {
         return;
       }
 
-      applyServerPlanner(res.planner, ym);
+      applyServerPlanner(res.planner, todayIso);
       markSyncSuccess();
       closeBillEditorForm();
       renderBillsModal();
@@ -2968,6 +3652,7 @@ function initEvents() {
     state.apiUrl = candidateUrl;
     localStorage.setItem(STORAGE_KEY_API, state.apiUrl);
     loadActiveModeTransactions();
+    loadActiveModeBalanceState();
     loadActiveModePlanner();
     updateModeBadge();
     renderAll();
@@ -2990,13 +3675,19 @@ function initEvents() {
       localStorage.setItem(STORAGE_KEY_API, "");
       document.getElementById("apiUrlInput").value = "";
       state.transactions = getInitialDemoTransactions();
-      state.bills = getDefaultMonthlyBills();
+      state.bills = normalizeBillsForCycle(getDefaultMonthlyBills(), getPayCycleInfo());
       state.savingsGoal = 200;
+      state.savingsExcludedForCycle = false;
+      state.demoAdjustments = [];
+      state.demoCycleSavingsExcluded = {};
+      state.serverBalanceState = null;
       state.plannerConfigured = true;
       state.syncState = "demo";
       state.showingCachedCopy = false;
       saveTransactions();
       saveBills();
+      saveDemoAdjustments();
+      saveDemoCycleSavings();
       localStorage.setItem(STORAGE_KEY_SAVINGS, "200");
       updateModeBadge();
       renderAll();
@@ -3008,6 +3699,7 @@ function initEvents() {
     state.apiUrl = document.getElementById("apiUrlInput").value.trim();
     localStorage.setItem(STORAGE_KEY_API, state.apiUrl);
     loadActiveModeTransactions();
+    loadActiveModeBalanceState();
     loadActiveModePlanner();
     updateModeBadge();
     renderAll();
@@ -3090,6 +3782,21 @@ function updateModeBadge() {
   }
 }
 
+function checkVilniusDayChange() {
+  const todayNow = getTodayVilniusIso();
+  if (todayNow === state.lastRenderedVilniusDate) return;
+  state.lastRenderedVilniusDate = todayNow;
+  const cycle = getPayCycleInfo(todayNow);
+  state.bills = normalizeBillsForCycle(state.bills, cycle);
+  if (!state.apiUrl) {
+    state.savingsExcludedForCycle = Boolean(state.demoCycleSavingsExcluded?.[cycle.cycleKey]);
+  }
+  renderAll();
+  if (state.apiUrl && hasTelegramAuth() && !state.mutationInFlight) {
+    syncTransactionsFromServer();
+  }
+}
+
 document.addEventListener("DOMContentLoaded", async () => {
   initTelegramWebApp();
   loadAllState();
@@ -3100,4 +3807,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   if (state.apiUrl && hasTelegramAuth()) {
     await syncTransactionsFromServer();
   }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkVilniusDayChange();
+  });
+  window.addEventListener("focus", checkVilniusDayChange);
+  setInterval(checkVilniusDayChange, 60000);
 });

@@ -309,6 +309,13 @@ body.privacy-masked .sensitive-num {
   word-break: break-word;
 }
 
+.vault-payday-line {
+  margin-top: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.65);
+}
+
 .vault-info-popover {
   position: relative;
   z-index: 2;
@@ -354,6 +361,101 @@ body.privacy-masked .sensitive-num {
 .vault-pop-row {
   font-size: 11px;
   color: rgba(255, 255, 255, 0.78);
+}
+
+.vault-pop-muted {
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 10.5px;
+}
+
+.vault-popover-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.vault-pop-action-btn {
+  border: 1px solid rgba(52, 211, 153, 0.4);
+  background: rgba(52, 211, 153, 0.18);
+  color: #ffffff;
+  padding: 5px 10px;
+  border-radius: 9px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.vault-pop-action-btn.subtle {
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.cycle-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-soft);
+  cursor: pointer;
+  line-height: 1.35;
+}
+
+.cycle-check-row input[type="checkbox"] {
+  margin-top: 2px;
+  accent-color: var(--emerald);
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.reconcile-preview-box {
+  background: var(--bg-stone);
+  border: 1px solid var(--border-subtle);
+  border-radius: 13px;
+  padding: 10px 12px;
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rec-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.rec-row strong {
+  font-family: "JetBrains Mono", monospace;
+  color: var(--ink);
+}
+
+.rec-row.rec-delta {
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-subtle);
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.reconcile-last-box {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  background: #f8f7f3;
+  border: 1px solid var(--border-subtle);
+  border-radius: 11px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  font-size: 11.5px;
+  color: var(--ink-soft);
 }
 
 .swedbank-badge-btn {

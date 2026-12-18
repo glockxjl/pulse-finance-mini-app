@@ -77,6 +77,7 @@
               >ⓘ</button>
             </div>
             <div class="vault-daily-safe sensitive-num" id="summaryBalance">€0.00</div>
+            <div class="vault-payday-line" id="paydayCountdownLine">До зарплаты — 0 дней</div>
           </div>
           <button class="swedbank-badge-btn" id="quickImportBankBtn">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
@@ -91,9 +92,14 @@
             <button type="button" class="vault-popover-close" id="vaultInfoCloseBtn" aria-label="Закрыть подсказку">✕</button>
           </div>
           <div class="vault-popover-body">
-            <div class="vault-pop-row" id="allTimeSummaryNote">Баланс по записям — разница всех учтённых доходов и расходов в PULSE (не банковский остаток Swedbank).</div>
+            <div class="vault-pop-row" id="allTimeSummaryNote">Баланс PULSE с корректировками (не баланс банка Swedbank).</div>
             <div class="vault-pop-row" id="periodNetInfoRow">Итог выбранного периода: €0.00</div>
-            <div class="vault-pop-row" id="dailySafeSubtext">Оценка «Можно сегодня» считается по текущему месяцу.</div>
+            <div class="vault-pop-row" id="dailySafeSubtext">Оценка «Можно сегодня» считается до следующей зарплаты 7-го числа.</div>
+            <div class="vault-pop-row vault-pop-muted">Отметка оплаты счёта в планировщике не создаёт расход в журнале — записывай трату отдельно.</div>
+          </div>
+          <div class="vault-popover-actions">
+            <button type="button" class="vault-pop-action-btn" id="openReconcileModalBtn">⚖️ Сверить баланс</button>
+            <button type="button" class="vault-pop-action-btn subtle hidden" id="undoLastReconcileBtn">↩ Отменить сверку</button>
           </div>
         </div>
 
@@ -424,6 +430,10 @@
             <input type="number" id="monthlySavingsInput" class="full-input" step="0.01" min="0" inputmode="decimal" />
             <button type="button" class="cta-submit" id="saveSavingsGoalBtn">Сохранить план</button>
           </div>
+          <label class="cycle-check-row" style="margin-top: 10px;">
+            <input type="checkbox" id="cycleSavingsExcludedCheck" />
+            <span id="cycleSavingsExcludedLabel">Накопления текущего зарплатного цикла уже отложены (не вычитать повторно)</span>
+          </label>
           <div class="form-error hidden" id="goalsFormError" style="margin-top: 8px;"></div>
         </div>
 
@@ -531,6 +541,58 @@
           <button type="button" class="secondary-btn" id="resetDemoDataBtn">Сбросить демо</button>
           <button type="button" class="cta-submit" id="saveSettingsBtn">Сохранить</button>
         </div>
+      </div>
+    </div>
+
+    <!-- ШТОРКА 8: РУЧНАЯ СВЕРКА ФАКТИЧЕСКОГО БАЛАНСА -->
+    <div class="sheet-backdrop hidden" id="reconcileModal">
+      <div class="sheet-panel">
+        <div class="sheet-handle"></div>
+        <div class="sheet-top">
+          <h3>⚖️ Сверка фактического баланса</h3>
+          <button type="button" class="icon-close" id="closeReconcileModalBtn">✕</button>
+        </div>
+        <p class="sheet-text">
+          Введи фактический текущий остаток денег. Корректировка сохранится отдельно и не исказит доходы, расходы и аналитику категорий.
+        </p>
+
+        <form id="reconcileForm" novalidate>
+          <div class="goal-edit-box">
+            <label for="reconcileActualInput">Фактический остаток сейчас (€)</label>
+            <input
+              type="text"
+              id="reconcileActualInput"
+              class="full-input"
+              inputmode="decimal"
+              autocomplete="off"
+              placeholder="Например: 420 или 420,50"
+              style="margin-top: 6px;"
+            />
+          </div>
+
+          <div class="reconcile-preview-box" id="reconcilePreviewBox">
+            <div class="rec-row"><span>Текущий баланс PULSE</span><strong class="sensitive-num" id="recPreviewCurrent">€0.00</strong></div>
+            <div class="rec-row"><span>Введённый остаток</span><strong class="sensitive-num" id="recPreviewTarget">—</strong></div>
+            <div class="rec-row rec-delta"><span>Корректировка</span><strong class="sensitive-num" id="recPreviewDelta">€0.00</strong></div>
+          </div>
+
+          <label class="cycle-check-row" style="margin: 10px 0;">
+            <input type="checkbox" id="reconcileSavingsExcludedCheck" />
+            <span id="reconcileSavingsExcludedLabel">Накопления текущего цикла уже исключены из этого остатка (не вычитать план повторно)</span>
+          </label>
+
+          <div class="reconcile-last-box hidden" id="reconcileLastAdjBox">
+            <div class="reconcile-last-text" id="reconcileLastAdjText"></div>
+            <button type="button" class="secondary-btn compact" id="reconcileUndoInsideBtn">↩ Отменить</button>
+          </div>
+
+          <div class="form-error hidden" id="reconcileError" style="margin-bottom: 8px;"></div>
+
+          <div class="two-btn-grid">
+            <button type="button" class="secondary-btn" id="cancelReconcileBtn">Отмена</button>
+            <button type="submit" class="cta-submit" id="confirmReconcileBtn">Подтвердить сверку</button>
+          </div>
+        </form>
       </div>
     </div>
 
